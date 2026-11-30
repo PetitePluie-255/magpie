@@ -5,13 +5,19 @@ import hashlib
 from pathlib import Path
 import urllib.request
 import os
+import json
 
-VERSION = 'v0.1.5194'
-SHA256 = 'db1e5d70fe20e5fcb1cc996ce516f8d63334bbf6e0ef5bc69ed60019d40f4102'
-URL = 'https://github.com/yetone/magpie-releases/releases/download/'+VERSION+'/magpie-cli-android-arm64'
 parser=argparse.ArgumentParser()
 parser.add_argument('--mirror',help='Optional public download mirror prefix; the official checksum is always enforced.')
+parser.add_argument('--lock',type=Path,default=Path(__file__).resolve().parent/'core.json')
 args=parser.parse_args()
+lock=json.loads(args.lock.read_text())
+VERSION,SHA256,URL=lock['version'],lock['sha256'],lock['url']
+import re
+if not re.fullmatch(r'v\d+(?:\.\d+){2,3}',VERSION) or not re.fullmatch(r'[a-f0-9]{64}',SHA256):
+    raise SystemExit('Invalid official core lock')
+if URL!='https://github.com/yetone/magpie-releases/releases/download/'+VERSION+'/magpie-cli-android-arm64':
+    raise SystemExit('Core URL must name the official Android ARM64 release')
 target=Path(__file__).resolve().parent/'app/src/main/jniLibs/arm64-v8a/libmagpie.so'
 if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest()==SHA256:
     print('Pinned official core already verified.')

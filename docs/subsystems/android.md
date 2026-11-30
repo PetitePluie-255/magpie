@@ -1,0 +1,69 @@
+# Android APK host and releases
+
+This fork's Android app wraps an official, checksum-verified Android ARM64
+core. It does not use the desktop Wails host. [android/README.txt](../../android/README.txt)
+contains build instructions, DSH Go configuration and current limitations.
+
+## Responsibilities and source of truth
+
+| Part | Responsibility | Source |
+| --- | --- | --- |
+| Foreground service | Own the executable, private HOME, gateway lifetime and notification | [CoreService.java](../../android/app/src/main/java/ai/magpie/android/CoreService.java) |
+| Platform defaults | Before the core starts, default Agents to visible without overriding explicit gateway mode; disable unsupported core automatic updates | [AndroidDefaults.java](../../android/app/src/main/java/ai/magpie/android/AndroidDefaults.java) |
+| Network adapter | Authenticated loopback proxy using Android DNS; HTTPS remains a TLS byte tunnel | [LoopbackProxy.java](../../android/app/src/main/java/ai/magpie/android/LoopbackProxy.java) |
+| Native window | Local authenticated WebView, external links in the browser, core updater requests redirected to the APK update entry | [MainActivity.java](../../android/app/src/main/java/ai/magpie/android/MainActivity.java) |
+| APK updater | Read the fork release, compare Android version, download, verify SHA-256/package/version/signer, ask Android to install | [ApkUpdater.java](../../android/app/src/main/java/ai/magpie/android/ApkUpdater.java) |
+| Official core | Local default release lock; CI discovers new locks from official GitHub asset digests | [core.json](../../android/core.json), [fetch_core.py](../../android/fetch_core.py) |
+| Build and publication | Build with SDK tools, sign with the persistent key, publish machine-readable metadata and APK | [build.py](../../android/build.py), [release.py](../../android/release.py), [workflow](../../.github/workflows/android-apk.yml) |
+
+## State transitions and contracts
+
+The service applies platform settings atomically before starting the core.
+Absent `gatewayMode` becomes `off`; an explicit `on` or automatic mode is
+preserved. Unsupported core auto-update/download and its update pill are
+disabled on each start. Malformed settings refuse startup and remain intact.
+No configuration is written into another Android app.
+
+The release workflow checks every six hours and on Android source pushes.
+It compares the official asset digest and this fork's Android/workflow tree
+fingerprint with the latest APK release. It skips an unchanged publication.
+It follows released Android binaries, not upstream main merges. An upstream
+asset without a valid SHA-256 refuses a build. A failed read remains an error.
+
+APK `versionCode` is `1000000 + github.run_number`. Releases embed
+`android-update.json` inside a machine marker in the release body as well
+as publishing it as an asset. The native updater reads this via the GitHub
+API, cross-checks the APK asset digest/size, and compares the Android
+version, not the core's version. Package identity is fixed to the app;
+URLs must name releases in the build's configured fork repository.
+
+Opening the app checks at most once per six hours; the toolbar allows an
+explicit check. A user accepts a download. DownloadManager keeps the
+download across activity recreation; saved metadata lets the app resume
+validation. The app verifies the file again immediately before opening
+Android's installer. Unknown-source permission and installation are always
+confirmed through Android. No credential is required for the public feed.
+
+The workflow signs with repository Secrets and checks the established
+certificate fingerprint. Signing material, generated binaries, local
+settings and credentials are ignored by git. The first update-capable APK
+must be installed manually over the old preview; later APK upgrades retain
+the same package and certificate.
+
+## Failure behavior and verification
+
+Unknown/incomplete metadata, a mismatched size/hash/package/version/signer,
+or an unexpected repository prevents installation. Network/API failures
+do not report the app as current. Download failures remove only the failed
+download. Android background policy still governs the foreground service.
+DSH Go can use the loopback gateway manually, but its private config is not
+automatically discovered or modified. A request recognized as `dsh` is
+usage attribution, not config discovery.
+
+Run `python3 -m unittest discover -s android/tests -p 'test_*.py' -v` for
+network-free release fixtures and the README's isolated emulator command
+for settings/UI regressions. CI validates compilation, APK signature and
+ZIP alignment. A new core's full runtime behavior and native installer
+flow require device verification; a successful build alone does not prove
+those paths. The upstream Go and desktop browser suites are not run for
+this Android-only wrapper; upstream Go and web assets are unchanged.

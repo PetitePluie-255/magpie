@@ -1,67 +1,79 @@
-Magpie Mobile 0.1.0 — 安卓社区适配预览版
+Magpie Mobile — Android ARM64 社区适配
 
-基于 yetone/magpie 的官方 Android ARM64 命令行核心 v0.1.5194。
-这是非官方独立 APK，使用手机本地的核心服务和内置 Web 界面，不需要 Root、Termux 或电脑常驻。
+这是 yetone/magpie 的独立安卓宿主，Android 8.0+、ARM64，无需 Root 或 Termux。
+复用官方安卓核心及 Web 界面；核心进程、数据和网关在手机本地运行。
+App 没有内置账号或 API Key。
 
-设备要求
-Android 8.0 或更高，ARM64 处理器。当前 APK 不包含 32 位和 x86 版本。
-需要可正常工作的 Android System WebView。
+下载与更新
+从本 fork 的 Releases 获取 Magpie-Mobile-arm64.apk。
+首次需手动安装带 APK 更新入口的版本；旧的 0.1.0 预览版没有这个入口。
+之后点击应用顶部“APK 更新”，或由打开应用时的定期检查提示更新。
+应用检查本 fork 的正式 Release、文件哈希、包名、版本号和现有安装签名，再由安卓系统确认安装。
+首次使用安装入口时，系统可能要求允许 Magpie Mobile 安装应用。
+通知栏可查看下载进度；应用重开后可继续检查未完成的下载。
+上游核心自更新在 Android 中关闭，WebView 的核心更新 API 转到 APK 更新提示。
 
-使用
-1. 安装 APK，打开 Magpie Mobile，允许通知以便从通知栏管理服务。
-2. 在 Providers（提供商）页面添加 API 服务，填入自己的地址和密钥。
-3. 在支持自定义接口的安卓客户端中填写：
-   OpenAI 兼容地址：http://127.0.0.1:3425/v1
-   Anthropic 兼容地址：http://127.0.0.1:3425
-   本机客户端 API Key：magpie
-   模型名称以网关返回的模型列表为准。
-4. 返回键可选择“返回桌面”或“停止并退出”；通知栏也有停止服务按钮。
-   返回键 → 更多，可以查看启动日志和版本信息。
-5. 界面语言跟随系统/上游设置，可在 Magpie 设置里选择简体中文。
+DSH Go 如何配置 Magpie
+1. 打开 Magpie，保持本地服务运行。
+2. 在 Magpie → 提供商 → Volcengine Ark 中选择 Agent Plan，填写火山引擎 Key。
+   Agent Plan 的地址为 https://ark.cn-beijing.volces.com/api/plan/v3。
+   选择 ark-code-latest 或你套餐支持的模型。
+3. 打开 DSH Go → 设置 → 模型 → 添加渠道。
+   名称：Magpie
+   兼容协议：OpenAI
+   Base URL：http://127.0.0.1:3425/v1
+   API Key：magpie（本机网关的密钥，不是火山引擎 Key）
+4. 点“获取模型”，选中所需模型，保存，再从对话顶部的模型选择器选中它。
+   必须使用 Magpie 返回的完整模型 ID，例如 volcengine/ark-code-latest；前缀以自己的提供商 ID 为准。
+5. 两个应用都在同一手机上运行时才能使用 127.0.0.1。
 
-已验证
-Android 14 ARM64 模拟器：安装、界面加载、提供商配置、模型列表读取、普通请求转发、
-SSE 流式转发、返回桌面后继续服务、管理接口访问鉴权。
-实际请求转发使用本地模拟模型服务，没有使用真实付费账号。
-另验证了系统 DNS 与对 example.com 的 HTTPS 证书校验连接。
-APK 已验证 v2/v3 签名及安装包对齐。
+Agents
+全新安装默认显示 Agents；已有明确的网关模式选择会保留。
+当前没有跨应用读取 DSH Go 私有目录的适配，显示 Agents 不等于能扫描它的配置。
+手动接入后，Magpie 可以将 DSH Go 经网关的请求识别为 dsh。
+其他 App 的配置、命令行工具、插件运行时、MCP/技能同步并未因此获得跨应用访问能力。
 
-范围与限制
-这版优先提供本地网关和管理功能，不包含 Claude Code、Codex CLI、Bun/Node 或 Termux 环境。
-需要外部命令行工具、插件运行时、桌面系统集成的功能，可能不可用。
-真实订阅账号登录、所有第三方插件、长时间锁屏和厂商后台管理行为尚未验证。
-后台服务仍受 Android 和手机厂商的后台策略管理。
-请通过安装新版 APK 更新；本预览版没有适配上游桌面程序的自更新流程。
-配置和账号保存在本应用私有目录；卸载/清除应用数据会移除它们。
-默认仅在本机监听；没有预装账号、API Key 或远端服务器。
+自动构建与发布
+工作流：.github/workflows/android-apk.yml，名称 Android APK。
+默认分支必须含此工作流。本 fork 使用 feat/android-app 作为默认分支；main 保留为上游基线。
+每六小时检查 yetone/magpie-releases 的最新正式发布；也可手动运行。
+它跟踪正式发布的 Android ARM64 核心，不会自动合并上游 main 的代码或执行下载的核心。
+相同核心哈希与安卓源码已经发布时跳过；安卓源码或工作流变动也会触发新构建。
+工作流校验官方资产 SHA-256，使用持久签名构建并校验 APK，发布 APK、SHA256SUMS 和 android-update.json。
+Release 说明嵌入相同的更新 JSON，App 经 GitHub API 读取，无需额外下载元数据资产。
+versionCode 为 1000000 + 工作流 run_number；保持本工作流身份和签名密钥稳定，避免升级序号倒退。
 
-实现说明
-官方 Go 核心保持原始字节，SHA-256：
-db1e5d70fe20e5fcb1cc996ce516f8d63334bbf6e0ef5bc69ed60019d40f4102
-核心作为应用安装目录中的可执行文件启动，由前台服务管理。
-管理页面只加载本地地址，外部网页交给系统浏览器。
-由于独立 APK 中的纯 Go 核心不能直接使用 Android DNS，内置一个仅监听回环地址、
-带随机鉴权的网络转接服务，通过 Android 系统解析域名；HTTPS 只做字节隧道，
-TLS 和证书校验仍由核心完成。自定义“直连”会绕过这层适配，建议保留默认网络选项。
-本适配默认设置 DO_NOT_TRACK=1，关闭自动发现其他应用的订阅账号。
+首次配置 fork 的 Secrets（本 fork 已配置，不要把密钥提交到 git）：
+ANDROID_KEYSTORE_B64：签名 PKCS12 文件的 base64
+ANDROID_KEYSTORE_PASSWORD：签名文件密码
+仓库变量 ANDROID_SIGNING_CERT_SHA256：既有 APK 签名证书 SHA-256。
+默认 alias 为 magpie-mobile，可通过 APK_KEY_ALIAS 调整本地构建。
+丢失或更换签名密钥会破坏已安装应用的覆盖升级能力。
 
-从源码构建
-需要 Python 3、JDK 17 和 Android SDK。
-当前 build.py 使用 build-tools 36.0.0 与 platforms/android-37.0/android.jar；
-ANDROID_HOME 可指定 SDK 位置，JAVA_HOME 可指定 JDK。安装目标 SDK 为 35。
+本地构建
+需要 Python 3、JDK 17、Android SDK build-tools 与 platform。
+python3 android/fetch_core.py
+python3 android/build.py
+SDK 从 ANDROID_HOME 读取，默认使用 Mac 的 ~/Library/Android/sdk。
+自动选取已安装的最高 SDK/platform；ANDROID_BUILD_TOOLS、ANDROID_PLATFORM 可显式指定。
+默认核心由 android/core.json 固定；CI 使用已校验的上游发布计划作为临时 core lock。
+CORE_LOCK_PATH、APP_VERSION_CODE、APP_VERSION_NAME、UPDATE_REPOSITORY、APK_OUTPUT 可覆盖构建参数。
+APK_KEYSTORE、APK_KEYSTORE_PASSWORD、APK_KEY_ALIAS 可指定签名；本地默认签名仅作预览。
+输出默认位于 android/dist/，默认预览签名位于 android/.local/，均不提交 git。
 
-python3 fetch_core.py
-python3 build.py
+验证
+python3 -m unittest discover -s android/tests -p 'test_*.py' -v
+APPLICATION_ID=ai.magpie.android.lab APK_OUTPUT=/absolute/path/lab.apk python3 android/build.py
+python3 android/tests/emulator_defaults.py --serial emulator-5554 --apk /absolute/path/lab.apk
+模拟器回归只允许 emulator-* 设备，在隔离 lab 包中检查默认 Agents、APK 更新按钮、显式设置保留和坏文件保护。
+此回归在测试期间关闭模拟器网络并在最后恢复；不会触碰实体手机。
+构建工作流检查签名和发布信息，但不会自动验证每个上游核心在设备上的所有运行行为。
 
-网络需要镜像时可显式指定，下载后仍强制校验官方哈希：
-python3 fetch_core.py --mirror https://gh-proxy.com/
+已完成的真实接入验证：Android 14 ARM64，DSH Go 1.5.0 → Magpie → 火山 Agent Plan，真实回复成功，请求识别为 dsh。
+未全面验证：真实订阅登录、所有插件、工具调用、多轮会话、长时间锁屏、厂商后台限制。
+配置保存在应用私有存储中；卸载/清除数据会移除配置。Android 后台策略仍可能停止服务。
 
-默认输出 dist/Magpie-Mobile-0.1.0-arm64.apk。
-APK_OUTPUT 可修改输出路径；APK_KEYSTORE 可指定签名文件。
-默认签名文件保存在项目旁 magpie-signing/mobile.p12，必须妥善保留，后续使用相同签名
-才能覆盖升级。源码包不含这次 APK 的签名私钥，重新生成签名后需要卸载旧包再安装。
-首次构建会自动创建仅供本地预览的签名。正式分发应调整 build.py 的签名配置。
-
-上游项目：https://github.com/yetone/magpie
-官方核心发布：https://github.com/yetone/magpie-releases/releases/tag/v0.1.5194
-上游 MIT 许可证与第三方声明保留于 app/src/main/assets/。
+来源及许可
+上游：https://github.com/yetone/magpie
+官方核心：https://github.com/yetone/magpie-releases
+上游 MIT 许可和第三方声明保留在 app/src/main/assets/。

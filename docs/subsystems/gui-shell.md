@@ -7,6 +7,11 @@ with no binding generator and no bundler. `magpie web` serves the same page
 to a browser for a machine with no desktop. Package `internal/gui` hosts all
 three.
 
+This fork also has an [Android APK host](android.md). It runs an official
+Android core in an app-private foreground service and hosts `magpie web`
+in Android's WebView. APK updates use the fork's signed Android releases;
+they do not use the core self-updater described for desktop platforms.
+
 ## Responsibilities and sources of truth
 
 | Part | Responsibility | Source |

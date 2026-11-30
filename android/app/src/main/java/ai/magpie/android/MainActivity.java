@@ -23,6 +23,7 @@ public final class MainActivity extends Activity {
     private volatile int generation;
     private volatile boolean destroyed;
     private ValueCallback<Uri[]> fileResult;
+    private ApkUpdater updater;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -34,10 +35,23 @@ public final class MainActivity extends Activity {
             return insets;
         });
         setContentView(frame);
+        updater = new ApkUpdater(this);
+        LinearLayout appBar = new LinearLayout(this);
+        appBar.setGravity(Gravity.CENTER_VERTICAL);
+        TextView appVersion = new TextView(this);
+        appVersion.setText("Magpie Mobile · " + BuildInfo.VERSION_NAME);
+        appVersion.setTextSize(12); appVersion.setPadding(dp(12),0,0,0);
+        appBar.addView(appVersion, new LinearLayout.LayoutParams(0,-1,1));
+        Button apkUpdate = new Button(this); apkUpdate.setText("APK 更新"); apkUpdate.setTextSize(12);
+        apkUpdate.setOnClickListener(v -> updater.check(true));
+        appBar.addView(apkUpdate, new LinearLayout.LayoutParams(-2,-1));
+        frame.addView(appBar, new FrameLayout.LayoutParams(-1,dp(40)));
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(245,244,239));
         web.setVisibility(View.GONE);
-        frame.addView(web, new FrameLayout.LayoutParams(-1,-1));
+        FrameLayout.LayoutParams pageLayout = new FrameLayout.LayoutParams(-1,-1);
+        pageLayout.topMargin = dp(40);
+        frame.addView(web, pageLayout);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -49,6 +63,15 @@ public final class MainActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
+                if (isLocalPage(request.getUrl()) && request.getUrl().getPath().startsWith("/api/update")) {
+                    if ("POST".equals(request.getMethod()) && request.getUrl().getPath().equals("/api/update/check"))
+                        main.post(() -> { if (!destroyed) updater.check(true); });
+                    String body = "{\"state\":\"error\",\"error\":\"Android APK updates: use APK 更新 in the app toolbar.\"}";
+                    return new WebResourceResponse("application/json", "UTF-8", new ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                }
+                return null;
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (isLocalPage(uri)) return false;
@@ -89,7 +112,9 @@ public final class MainActivity extends Activity {
         loading.setOrientation(LinearLayout.VERTICAL);
         loading.setGravity(Gravity.CENTER);
         int pad = dp(28); loading.setPadding(pad,pad,pad,pad);
-        frame.addView(loading,new FrameLayout.LayoutParams(-1,-1));
+        FrameLayout.LayoutParams loadingLayout = new FrameLayout.LayoutParams(-1,-1);
+        loadingLayout.topMargin = dp(40);
+        frame.addView(loading,loadingLayout);
         ImageView mark = new ImageView(this); mark.setImageResource(R.drawable.ic_magpie);
         loading.addView(mark,new LinearLayout.LayoutParams(dp(88),dp(88)));
         TextView title = new TextView(this); title.setText("Magpie Mobile"); title.setTextSize(27);
@@ -106,6 +131,7 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         connect();
+        updater.check(false);
     }
 
     private boolean isLocalPage(Uri uri) {
@@ -170,7 +196,7 @@ public final class MainActivity extends Activity {
             .setNeutralButton("更多",(d,w)->new AlertDialog.Builder(this).setItems(new String[]{"启动日志","关于本版本"},(a,i)->{
                 if (i==0) showLogs();
                 else new AlertDialog.Builder(this).setTitle("Magpie Mobile · 社区预览版")
-                    .setMessage("安卓适配 0.1.0\n内置 Magpie v0.1.5194\n\n基于 yetone/magpie，本版本由社区适配，非官方发行。\n\n支持本地网关和 Web 管理界面。依赖外部命令行工具的功能尚未适配。更新请安装新版 APK。")
+                    .setMessage("安卓适配 " + BuildInfo.VERSION_NAME + "\n内置 Magpie " + BuildInfo.CORE_VERSION + "\n\n基于 yetone/magpie，本版本由社区适配，非官方发行。\n\n支持本地网关和 Web 管理界面。依赖外部命令行工具的功能尚未适配。可从顶部 APK 更新检查安卓版本。")
                     .setPositiveButton("上游项目",(b,j)->openExternal(Uri.parse("https://github.com/yetone/magpie")))
                     .setNegativeButton("关闭",null).show();
             }).show()).show();
@@ -184,7 +210,12 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         destroyed = true; generation++; io.shutdownNow(); main.removeCallbacksAndMessages(null);
         if (fileResult != null) fileResult.onReceiveValue(null);
-        web.destroy(); super.onDestroy();
+        updater.close(); web.destroy(); super.onDestroy();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (updater != null) updater.resume();
     }
 
     private int dp(int n) { return (int)(n*getResources().getDisplayMetrics().density+0.5f); }

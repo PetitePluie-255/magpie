@@ -63,7 +63,8 @@ public final class CoreService extends Service {
             File cache = new File(getCacheDir(), "core");
             home.mkdirs(); config.mkdirs(); cache.mkdirs();
             String binary = new File(getApplicationInfo().nativeLibraryDir, "libmagpie.so").getPath();
-            ProcessBuilder builder = new ProcessBuilder(binary, "web", "--addr", "127.0.0.1:3430", "--no-open", "--gateway");
+            AndroidDefaults.apply(new File(config, "magpie"));
+            ProcessBuilder builder = new ProcessBuilder(binary, "web", "--addr", "127.0.0.1:3430", "--no-open");
             builder.directory(home).redirectErrorStream(true);
             Map<String,String> env = builder.environment();
             env.put("HOME", home.getPath());
