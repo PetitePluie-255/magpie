@@ -1,0 +1,191 @@
+package ai.magpie.android;
+
+import android.Manifest;
+import android.app.*;
+import android.content.*;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.*;
+import android.view.*;
+import android.webkit.*;
+import android.widget.*;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.*;
+
+public final class MainActivity extends Activity {
+    private WebView web;
+    private LinearLayout loading;
+    private TextView status;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private volatile int generation;
+    private volatile boolean destroyed;
+    private ValueCallback<Uri[]> fileResult;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(Color.rgb(245,244,239));
+        if (Build.VERSION.SDK_INT >= 30) frame.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return insets;
+        });
+        setContentView(frame);
+        web = new WebView(this);
+        web.setBackgroundColor(Color.rgb(245,244,239));
+        web.setVisibility(View.GONE);
+        frame.addView(web, new FrameLayout.LayoutParams(-1,-1));
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setSafeBrowsingEnabled(true);
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (isLocalPage(uri)) return false;
+                if (request.isForMainFrame()) openExternal(uri);
+                return true;
+            }
+            @Override public void onPageFinished(WebView v, String url) {
+                if (isLocalPage(Uri.parse(url))) {
+                    web.setVisibility(View.VISIBLE); loading.setVisibility(View.GONE);
+                }
+            }
+            @Override public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) showError("连接中断，可重新连接本地服务。");
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileResult != null) fileResult.onReceiveValue(null);
+                fileResult = callback;
+                try {
+                    startActivityForResult(params.createIntent(), 10);
+                    return true;
+                } catch (ActivityNotFoundException e) { fileResult = null; return false; }
+            }
+            @Override public boolean onCreateWindow(WebView v, boolean dialog, boolean userGesture, Message result) {
+                if (!userGesture) return false;
+                WebView temporary = new WebView(MainActivity.this);
+                temporary.setWebViewClient(new WebViewClient() {
+                    @Override public boolean shouldOverrideUrlLoading(WebView w, WebResourceRequest r) {
+                        openExternal(r.getUrl()); w.destroy(); return true;
+                    }
+                });
+                ((WebView.WebViewTransport)result.obj).setWebView(temporary);
+                result.sendToTarget(); return true;
+            }
+        });
+        loading = new LinearLayout(this);
+        loading.setOrientation(LinearLayout.VERTICAL);
+        loading.setGravity(Gravity.CENTER);
+        int pad = dp(28); loading.setPadding(pad,pad,pad,pad);
+        frame.addView(loading,new FrameLayout.LayoutParams(-1,-1));
+        ImageView mark = new ImageView(this); mark.setImageResource(R.drawable.ic_magpie);
+        loading.addView(mark,new LinearLayout.LayoutParams(dp(88),dp(88)));
+        TextView title = new TextView(this); title.setText("Magpie Mobile"); title.setTextSize(27);
+        title.setTextColor(Color.rgb(37,60,49)); title.setGravity(Gravity.CENTER); title.setPadding(0,dp(20),0,dp(8));
+        loading.addView(title);
+        TextView detail = new TextView(this); detail.setText("你的模型，一个入口"); detail.setTextSize(15); detail.setGravity(Gravity.CENTER);
+        loading.addView(detail);
+        status = new TextView(this); status.setGravity(Gravity.CENTER); status.setTextSize(14); status.setPadding(0,dp(32),0,dp(20));
+        loading.addView(status);
+        Button retry = new Button(this); retry.setText("启动 / 重新连接"); retry.setOnClickListener(v -> connect()); loading.addView(retry);
+        Button logs = new Button(this); logs.setText("查看启动日志"); logs.setOnClickListener(v -> showLogs()); loading.addView(logs);
+        TextView foot = new TextView(this); foot.setText("社区适配预览版 · 服务在手机本地运行\n网关地址：127.0.0.1:3425");
+        foot.setTextSize(12); foot.setGravity(Gravity.CENTER); foot.setPadding(0,dp(32),0,0); loading.addView(foot);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        connect();
+    }
+
+    private boolean isLocalPage(Uri uri) {
+        return "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost()) && uri.getPort() == 3430;
+    }
+
+    private void openExternal(Uri uri) {
+        String scheme = uri.getScheme();
+        if (!"https".equals(scheme) && !"http".equals(scheme) && !"mailto".equals(scheme)) return;
+        try { startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)); }
+        catch (ActivityNotFoundException e) { Toast.makeText(this,"没有可打开此链接的应用",Toast.LENGTH_SHORT).show(); }
+    }
+
+    private void connect() {
+        int current = ++generation;
+        loading.setVisibility(View.VISIBLE); web.setVisibility(View.GONE);
+        status.setText("正在启动本地服务…");
+        startForegroundService(new Intent(this,CoreService.class));
+        io.execute(() -> {
+            String link = CoreService.link(this);
+            for (int attempt=0; attempt<45 && !destroyed && current == generation; attempt++) {
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection)new URL(link).openConnection();
+                    c.setConnectTimeout(900); c.setReadTimeout(900); c.setInstanceFollowRedirects(false);
+                    int code = c.getResponseCode();
+                    if (code >= 200 && code < 400) {
+                        main.post(() -> { if (!destroyed && current == generation) web.loadUrl(link); }); return;
+                    }
+                } catch (IOException ignored) { }
+                finally { if (c != null) c.disconnect(); }
+                try { Thread.sleep(650); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+            }
+            main.post(() -> { if (!destroyed && current == generation) showError("服务暂未就绪。查看日志了解原因，或重新连接。"); });
+        });
+    }
+
+    private void showError(String message) {
+        loading.setVisibility(View.VISIBLE); web.setVisibility(View.GONE); status.setText(message);
+    }
+
+    private void showLogs() {
+        String text;
+        try { text = new String(java.nio.file.Files.readAllBytes(new File(getFilesDir(),"core.log").toPath()),java.nio.charset.StandardCharsets.UTF_8); }
+        catch (IOException e) { text = "尚无日志"; }
+        TextView view = new TextView(this); view.setText(text); view.setTextIsSelectable(true); view.setTextSize(12); view.setPadding(dp(16),dp(16),dp(16),dp(16));
+        ScrollView scroll = new ScrollView(this); scroll.addView(view);
+        new AlertDialog.Builder(this).setTitle("本地服务日志").setView(scroll).setPositiveButton("关闭",null).show();
+    }
+
+    @Override public boolean onCreateOptionsMenu(Menu menu) {
+        menu.add("重新连接").setOnMenuItemClickListener(i -> { connect(); return true; });
+        menu.add("启动日志").setOnMenuItemClickListener(i -> { showLogs(); return true; });
+        return true;
+    }
+
+    @Override public void onBackPressed() {
+        if (web.getVisibility()==View.VISIBLE && web.canGoBack()) web.goBack();
+        else new AlertDialog.Builder(this).setTitle("Magpie Mobile").setMessage("返回桌面后，本地网关可继续运行。")
+            .setPositiveButton("返回桌面",(d,w)->moveTaskToBack(true))
+            .setNegativeButton("停止并退出",(d,w)->{ stopService(new Intent(this,CoreService.class)); finish(); })
+            .setNeutralButton("更多",(d,w)->new AlertDialog.Builder(this).setItems(new String[]{"启动日志","关于本版本"},(a,i)->{
+                if (i==0) showLogs();
+                else new AlertDialog.Builder(this).setTitle("Magpie Mobile · 社区预览版")
+                    .setMessage("安卓适配 0.1.0\n内置 Magpie v0.1.5194\n\n基于 yetone/magpie，本版本由社区适配，非官方发行。\n\n支持本地网关和 Web 管理界面。依赖外部命令行工具的功能尚未适配。更新请安装新版 APK。")
+                    .setPositiveButton("上游项目",(b,j)->openExternal(Uri.parse("https://github.com/yetone/magpie")))
+                    .setNegativeButton("关闭",null).show();
+            }).show()).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request,result,data);
+        if (request == 10 && fileResult != null) { fileResult.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data)); fileResult = null; }
+    }
+
+    @Override protected void onDestroy() {
+        destroyed = true; generation++; io.shutdownNow(); main.removeCallbacksAndMessages(null);
+        if (fileResult != null) fileResult.onReceiveValue(null);
+        web.destroy(); super.onDestroy();
+    }
+
+    private int dp(int n) { return (int)(n*getResources().getDisplayMetrics().density+0.5f); }
+}

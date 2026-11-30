@@ -1,0 +1,9 @@
+/build/
+/dist/
+/.local/
+/app/src/main/jniLibs/
+__pycache__/
+*.apk
+*.idsig
+*.p12
+*.jks
