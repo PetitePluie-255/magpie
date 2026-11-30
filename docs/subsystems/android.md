@@ -18,7 +18,7 @@ contains build instructions, DSH Go configuration and current limitations.
 
 ## State transitions and contracts
 
-The service applies platform settings atomically before starting the core.
+The service reads through AtomicFile backup recovery and applies platform settings atomically before starting the core.
 Absent `gatewayMode` becomes `off`; an explicit `on` or automatic mode is
 preserved. Unsupported core auto-update/download and its update pill are
 disabled on each start. Malformed settings refuse startup and remain intact.
@@ -30,7 +30,7 @@ fingerprint with the latest APK release. It skips an unchanged publication.
 It follows released Android binaries, not upstream main merges. An upstream
 asset without a valid SHA-256 refuses a build. A failed read remains an error.
 
-APK `versionCode` is `1000000 + github.run_number`. Releases embed
+APK `versionCode` is `1000000 + github.run_number`. The build explicitly replaces manifest version attributes and checks the signed APK identity/version against the release plan before publication. Releases embed
 `android-update.json` inside a machine marker in the release body as well
 as publishing it as an asset. The native updater reads this via the GitHub
 API, cross-checks the APK asset digest/size, and compares the Android
