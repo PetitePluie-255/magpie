@@ -53,7 +53,9 @@ jobs:
           java-version: '17'
       - name: Install the Android build tools
         if: steps.plan.outputs.build == 'true'
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
       - name: Test release planning without network access
         if: steps.plan.outputs.build == 'true'
         run: python3 -m unittest discover -s android/tests -p 'test_*.py' -v
