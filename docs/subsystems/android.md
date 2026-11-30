@@ -43,6 +43,11 @@ download across activity recreation; saved metadata lets the app resume
 validation. The app verifies the file again immediately before opening
 Android's installer. Unknown-source permission and installation are always
 confirmed through Android. No credential is required for the public feed.
+The user can choose an APK-only fallback mirror (`gh-proxy.com`) when
+GitHub's asset transport fails; metadata still comes from the fork's API
+and every hash/package/version/signer check remains required. Download
+control can cancel or replace a stalled request. The single executor
+finishes the superseded monitor before publishing a replacement download.
 
 The workflow signs with repository Secrets and checks the established
 certificate fingerprint. Signing material, generated binaries, local

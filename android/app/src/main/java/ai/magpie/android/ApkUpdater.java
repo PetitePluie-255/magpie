@@ -50,6 +50,10 @@ final class ApkUpdater implements AutoCloseable {
     }
 
     void check(boolean manual) {
+        if (prefs.getLong("download", -1) != -1) {
+            if (manual) showDownload(); else resume();
+            return;
+        }
         if (!manual && System.currentTimeMillis() - prefs.getLong("checked", 0) < 6 * 60 * 60 * 1000L) return;
         if (!busy.compareAndSet(false, true)) { if (manual) toast("正在检查或下载更新…"); return; }
         if (manual) toast("正在检查安卓 APK 更新…");
@@ -124,14 +128,15 @@ final class ApkUpdater implements AutoCloseable {
         new AlertDialog.Builder(activity).setTitle("发现安卓新版本 " + name)
             .setMessage("当前：" + BuildInfo.VERSION_NAME + "\n新版本：" + name + "\nMagpie 核心：" + core +
                 "\n下载大小：" + (update.optLong("size") / 1_000_000) + " MB\n\n下载后校验文件和签名，由安卓系统确认安装。")
-            .setPositiveButton("下载更新", (d, w) -> download(update)).setNegativeButton("稍后", null).show();
+            .setPositiveButton("下载更新", (d, w) -> download(update, false))
+            .setNeutralButton("备用下载", (d, w) -> download(update, true)).setNegativeButton("稍后", null).show();
     }
 
     private File apkFile(JSONObject update) {
         return new File(activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "magpie-" + update.optLong("versionCode") + ".apk");
     }
 
-    private void download(JSONObject update) {
+    private void download(JSONObject update, boolean mirror) {
         try {
             validate(update);
             long prior = prefs.getLong("download", -1);
@@ -142,9 +147,13 @@ final class ApkUpdater implements AutoCloseable {
             }
             File destination = apkFile(update);
             if (destination.exists() && !destination.delete()) throw new Exception("无法替换旧的下载文件");
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(update.getString("apkUrl")))
+            // Only the public APK uses a mirror, and only on the user's choice.
+            // Release metadata, digest, package and signer checks stay unchanged.
+            String url = update.getString("apkUrl");
+            if (mirror) url = "https://gh-proxy.com/" + url;
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url))
                 .setTitle("Magpie Mobile " + update.getString("versionName"))
-                .setDescription("安卓应用更新")
+                .setDescription(mirror ? "安卓应用更新 · 备用线路 gh-proxy.com" : "安卓应用更新")
                 .setMimeType("application/vnd.android.package-archive")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, destination.getName());
@@ -153,6 +162,32 @@ final class ApkUpdater implements AutoCloseable {
             toast("已开始下载，可在通知栏查看进度");
             resume();
         } catch (Exception e) { toast("下载失败：" + message(e)); }
+    }
+
+    private void showDownload() {
+        long id = prefs.getLong("download", -1);
+        try (Cursor cursor = downloads.query(new DownloadManager.Query().setFilterById(id))) {
+            if (cursor == null || !cursor.moveToFirst()) { clearDownload(); check(true); return; }
+            int state = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+            if (state == DownloadManager.STATUS_SUCCESSFUL) { resume(); return; }
+            long done = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+            long total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+            JSONObject metadata = new JSONObject(prefs.getString("metadata", "{}"));
+            new AlertDialog.Builder(activity).setTitle("安卓更新下载中")
+                .setMessage((state == DownloadManager.STATUS_PAUSED ? "等待网络重试" : "下载进行中") + "\n已下载 " + done / 1_000_000 + (total > 0 ? " / " + total / 1_000_000 : "") + " MB\n\n备用线路通过 gh-proxy.com 下载公开 APK，文件与签名仍须校验一致。")
+                .setPositiveButton("改用备用线路", (d, w) -> cancelThen(() -> download(metadata, true)))
+                .setNegativeButton("取消下载", (d, w) -> cancelThen(() -> toast("已取消下载")))
+                .setNeutralButton("继续等待", null).show();
+        } catch (Exception e) { toast("读取下载状态失败：" + message(e)); }
+    }
+
+    private void cancelThen(Runnable next) {
+        long id = prefs.getLong("download", -1);
+        if (id != -1) downloads.remove(id);
+        clearDownload();
+        // The single executor first lets the old monitor finish. Its cleanup
+        // cannot erase a replacement download's metadata or open a stale APK.
+        io.execute(() -> ui(next));
     }
 
     void resume() {
@@ -169,7 +204,7 @@ final class ApkUpdater implements AutoCloseable {
                 JSONObject update = new JSONObject(prefs.getString("metadata", "{}"));
                 validate(update);
                 if (update.getLong("versionCode") <= installedVersion()) { downloads.remove(id); clearDownload(); return; }
-                while (!closed) {
+                while (!closed && prefs.getLong("download", -1) == id) {
                     try (Cursor cursor = downloads.query(new DownloadManager.Query().setFilterById(id))) {
                         if (cursor == null || !cursor.moveToFirst()) throw new Exception("下载记录已移除，请重新检查更新");
                         int status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
@@ -183,12 +218,16 @@ final class ApkUpdater implements AutoCloseable {
                     Thread.sleep(1000);
                 }
             } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            catch (Exception e) { downloads.remove(id); clearDownload(); toast("更新未安装：" + message(e)); }
+            catch (Exception e) {
+                if (prefs.getLong("download", -1) == id) { downloads.remove(id); clearDownload(); toast("更新未安装：" + message(e)); }
+            }
             finally { busy.set(false); }
             JSONObject completed = ready;
-            if (completed != null) ui(() -> new AlertDialog.Builder(activity).setTitle("安卓更新已就绪")
-                .setMessage(completed.optString("versionName") + " 已完成文件和签名校验。")
-                .setPositiveButton("安装", (d, w) -> install()).setNegativeButton("稍后", null).show());
+            if (completed != null) ui(() -> {
+                if (prefs.getLong("download", -1) == id) new AlertDialog.Builder(activity).setTitle("安卓更新已就绪")
+                    .setMessage(completed.optString("versionName") + " 已完成文件和签名校验。")
+                    .setPositiveButton("安装", (d, w) -> install()).setNegativeButton("稍后", null).show();
+            });
         });
     }
 
