@@ -68,7 +68,9 @@ APK_KEYSTORE、APK_KEYSTORE_PASSWORD、APK_KEY_ALIAS 可指定签名；本地默
 python3 -m unittest discover -s android/tests -p 'test_*.py' -v
 APPLICATION_ID=ai.magpie.android.lab APK_OUTPUT=/absolute/path/lab.apk python3 android/build.py
 python3 android/tests/emulator_defaults.py --serial emulator-5554 --apk /absolute/path/lab.apk
-模拟器回归只允许 emulator-* 设备，在隔离 lab 包中检查默认 Agents、APK 更新按钮、显式设置保留和坏文件保护。
+模拟器回归只允许 emulator-* 设备，在隔离 lab 包中检查默认 Agents、APK 更新按钮、显式设置保留、中断写入恢复和坏文件保护。
+python3 android/tests/defaults_device.py --serial emulator-5554
+以上独立设置回归使用无网络、无服务的临时测试包，不会停止 Magpie 或修改其数据。
 此回归在测试期间关闭模拟器网络并在最后恢复；不会触碰实体手机。
 构建工作流检查签名和发布信息，但不会自动验证每个上游核心在设备上的所有运行行为。
 

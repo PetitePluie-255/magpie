@@ -58,7 +58,7 @@ def main():
     fields = {"VERSION_NAME": VERSION_NAME, "CORE_VERSION": CORE_LOCK["version"], "UPDATE_REPOSITORY": UPDATE_REPOSITORY}
     generated.write_text("package ai.magpie.android;\nfinal class BuildInfo {\n" + "".join(" static final String " + k + " = " + json.dumps(v) + ";\n" for k, v in fields.items()) + "}\n")
     run(TOOLS / "aapt2", "compile", "--dir", src / "res", "-o", BUILD / "compiled")
-    run(TOOLS / "aapt2", "link", "-I", PLATFORM, "--manifest", src / "AndroidManifest.xml", "--custom-package", "ai.magpie.android", "--rename-manifest-package", APPLICATION_ID, "--version-code", str(VERSION_CODE), "--version-name", VERSION_NAME, "--java", BUILD / "generated", "-o", BUILD / "resources.apk", *sorted((BUILD / "compiled").glob("*.flat")))
+    run(TOOLS / "aapt2", "link", "-I", PLATFORM, "--manifest", src / "AndroidManifest.xml", "--custom-package", "ai.magpie.android", "--rename-manifest-package", APPLICATION_ID, "--replace-version", "--version-code", str(VERSION_CODE), "--version-name", VERSION_NAME, "--java", BUILD / "generated", "-o", BUILD / "resources.apk", *sorted((BUILD / "compiled").glob("*.flat")))
     sources = sorted((src / "java").rglob("*.java")) + sorted((BUILD / "generated").rglob("*.java"))
     run("javac", "-encoding", "UTF-8", "-source", "17", "-target", "17", "-classpath", PLATFORM, "-d", BUILD / "classes", *sources)
     run("jar", "cf", BUILD / "classes.jar", "-C", BUILD / "classes", ".")
@@ -78,6 +78,10 @@ def main():
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     ENV["MAGPIE_BUILD_KEY_PASSWORD"] = KEY_PASSWORD
     run(TOOLS / "apksigner", "sign", "--ks", KEY, "--ks-key-alias", KEY_ALIAS, "--ks-pass", "env:MAGPIE_BUILD_KEY_PASSWORD", "--out", OUTPUT, BUILD / "aligned.apk")
+    badging = subprocess.check_output([str(TOOLS / "aapt2"), "dump", "badging", str(OUTPUT)], env=ENV, text=True)
+    package = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'", badging, re.MULTILINE)
+    if not package or package.groups() != (APPLICATION_ID, str(VERSION_CODE), VERSION_NAME):
+        raise SystemExit("Packaged Android identity/version differs from the release metadata")
     run(TOOLS / "apksigner", "verify", "--verbose", OUTPUT)
     run(TOOLS / "zipalign", "-c", "-P", "16", "4", OUTPUT)
     print(OUTPUT)

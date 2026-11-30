@@ -73,6 +73,13 @@ try:
     assert actual["gatewayMode"] == "on" and actual["theme"] == "dark" and actual["nativeFixture"] == {"keep": True}
     print("PASS: explicit gateway mode, theme and unknown user settings survive", flush=True)
     stop()
+    write_settings(json.dumps({"gatewayMode": "on", "theme": "dark", "nativeFixture": {"recovered": True}}).encode())
+    run("shell", "mv", settings, settings + ".bak")
+    start()
+    actual = wait_settings(lambda s: s.get("noAutoUpdate") is True)
+    assert actual["gatewayMode"] == "on" and actual["nativeFixture"] == {"recovered": True}, "Interrupted AtomicFile backup was replaced with fresh defaults"
+    print("PASS: interrupted settings backup is recovered before applying defaults", flush=True)
+    stop()
     bad = b"{corrupted-settings"
     write_settings(bad)
     start()
