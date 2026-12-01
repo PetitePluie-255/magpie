@@ -18,10 +18,16 @@ contains build instructions, DSH Go configuration and current limitations.
 
 ## State transitions and contracts
 
-The service reads through AtomicFile backup recovery and applies platform settings atomically before starting the core.
+The service reads the current settings and applies platform settings atomically before starting the core.
+The core's permanent `.bak` is read only when the base is absent; it must never
+be interpreted as an Android AtomicFile transaction and restored over current
+settings. Android writes through its own staging file and atomic rename,
+leaving the core's backup intact. Malformed/unreadable current settings fail
+without being overwritten.
 Absent `gatewayMode` becomes `off`; an explicit `on` or automatic mode is
-preserved. Unsupported core auto-update/download and its update pill are
-disabled on each start. Malformed settings refuse startup and remain intact.
+preserved. Unsupported core auto-update/download are disabled on each start.
+A one-time private marker enables the page update pill previously forced off
+by old APKs; later user choices are preserved.
 No configuration is written into another Android app.
 
 The release workflow checks every six hours and on Android source pushes.
@@ -37,8 +43,19 @@ API, cross-checks the APK asset digest/size, and compares the Android
 version, not the core's version. Package identity is fixed to the app;
 URLs must name releases in the build's configured fork repository.
 
-Opening the app checks at most once per six hours; the toolbar allows an
-explicit check. A user accepts a download. DownloadManager keeps the
+Opening the app checks at most once per six hours and silently updates the
+original page pill; there is no extra native toolbar. The page's version row
+allows an explicit check. Exact local update/check/install endpoints return
+APK state or delegate to the native updater, while unrelated core endpoints
+remain untouched. The APK state omits `current`, which the page would compare
+against its core version and otherwise reload forever. Available and pending
+APKs use the page's `found` state: clicking opens the native download/progress
+dialog rather than the desktop restart path. Cached release metadata restores
+the pill across app recreation; errors remain errors. A three-day native
+quiet deadline supports the page's hide/show controls across releases.
+The small Android page adapter displays the APK version and hides desktop-only
+update policy/source controls and their inapplicable verification claims.
+A user accepts a download. DownloadManager keeps the
 download across activity recreation; saved metadata lets the app resume
 validation. The app verifies the file again immediately before opening
 Android's installer. Unknown-source permission and installation are always

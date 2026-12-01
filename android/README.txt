@@ -7,13 +7,16 @@ App 没有内置账号或 API Key。
 下载与更新
 从本 fork 的 Releases 获取 Magpie-Mobile-arm64.apk。
 首次需手动安装带 APK 更新入口的版本；旧的 0.1.0 预览版没有这个入口。
-之后点击应用顶部“APK 更新”，或由打开应用时的定期检查提示更新。
+之后使用与 PC 相同的页面内“更新”按钮；只有发现新版时显示，不再额外占用顶部一栏。
+也可在“设置 → 关于 → 版本”中检查或下载更新。打开应用时的定期检查只更新按钮状态，不自动弹窗。
 应用检查本 fork 的正式 Release、文件哈希、包名、版本号和现有安装签名，再由安卓系统确认安装。
 首次使用安装入口时，系统可能要求允许 Magpie Mobile 安装应用。
 通知栏可查看下载进度；应用重开后可继续检查未完成的下载。
 GitHub 直连不通时，可在更新对话框选择“备用下载”，经 gh-proxy.com 下载公开 APK。
 更新元数据仍来自 GitHub API，哈希、包名和既有签名校验不变；不会把账号或 API Key 发给镜像。
-下载中点击“APK 更新”可取消下载、查看进度或改用备用线路。
+下载中点击页面“更新”按钮可取消下载、查看进度或改用备用线路。
+按钮可隐藏 3 天，也可在设置中关闭；从旧版升级时恢复显示一次，之后保留自己的选择。
+设置中显示 APK 版本；不适用于安卓的桌面核心自动更新、渠道、镜像设置被收起。
 上游核心自更新在 Android 中关闭，WebView 的核心更新 API 转到 APK 更新提示。
 
 DSH Go 如何配置 Magpie
@@ -68,7 +71,7 @@ APK_KEYSTORE、APK_KEYSTORE_PASSWORD、APK_KEY_ALIAS 可指定签名；本地默
 python3 -m unittest discover -s android/tests -p 'test_*.py' -v
 APPLICATION_ID=ai.magpie.android.lab APK_OUTPUT=/absolute/path/lab.apk python3 android/build.py
 python3 android/tests/emulator_defaults.py --serial emulator-5554 --apk /absolute/path/lab.apk
-模拟器回归只允许 emulator-* 设备，在隔离 lab 包中检查默认 Agents、APK 更新按钮、显式设置保留、中断写入恢复和坏文件保护。
+模拟器回归只允许 emulator-* 设备，在隔离 lab 包中检查默认 Agents、移除原生头部、显式设置保留、缺失设置恢复和坏文件保护。
 python3 android/tests/defaults_device.py --serial emulator-5554
 以上独立设置回归使用无网络、无服务的临时测试包，不会停止 Magpie 或修改其数据。
 此回归在测试期间关闭模拟器网络并在最后恢复；不会触碰实体手机。

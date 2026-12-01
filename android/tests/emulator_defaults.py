@@ -55,22 +55,29 @@ try:
     run("install", "-r", "--no-incremental", str(args.apk.resolve()))
     run("shell", "pm", "clear", package)
     run("shell", "pm", "grant", package, "android.permission.POST_NOTIFICATIONS", check=False)
+    run("shell", "input", "keyevent", "224"); run("shell", "wm", "dismiss-keyguard")
     start()
-    actual = wait_settings(lambda s: s.get("gatewayMode") == "off" and all(s.get(k) is True for k in ["noAutoUpdate", "noAutoDownload", "noUpdatePill"]))
-    print("PASS: fresh install keeps Agents visible and disables core self-updates", flush=True)
+    actual = wait_settings(lambda s: s.get("gatewayMode") == "off" and all(s.get(k) is True for k in ["noAutoUpdate", "noAutoDownload"]))
+    assert not actual.get("noUpdatePill", False), "Page update entry remains disabled"
+    print("PASS: fresh install keeps Agents and page update entry enabled; core self-updates disabled", flush=True)
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
-        run("shell", "uiautomator", "dump", "/sdcard/magpie-lab.xml")
+        try: run("shell", "uiautomator", "dump", "/sdcard/magpie-lab.xml")
+        except subprocess.CalledProcessError:
+            time.sleep(.5)
+            continue
         texts = [n.get("text") or n.get("content-desc", "") for n in ET.fromstring(run("exec-out", "cat", "/sdcard/magpie-lab.xml")).iter("node")]
-        if any("APK 更新" in t for t in texts) and any(t in ["Agents", "代理"] for t in texts): break
+        if any(t in ["Agent", "Agents", "代理"] for t in texts):
+            assert not any("Magpie Mobile ·" in t or "APK 更新" == t for t in texts), "Native update header still consumes page space"
+            break
         time.sleep(.5)
-    else: raise AssertionError("Agents and APK update entry did not appear in the actual Android UI")
-    print("PASS: actual Android UI exposes Agents and the APK update button", flush=True)
+    else: raise AssertionError("Agents page did not appear in the actual Android UI")
+    print("PASS: actual Android UI exposes Agents without a native update header", flush=True)
     stop()
     write_settings(json.dumps({"gatewayMode": "on", "theme": "dark", "nativeFixture": {"keep": True}}).encode())
     start()
     actual = wait_settings(lambda s: s.get("noAutoUpdate") is True)
-    assert actual["gatewayMode"] == "on" and actual["theme"] == "dark" and actual["nativeFixture"] == {"keep": True}
+    assert actual["gatewayMode"] == "on" and actual["theme"] == "dark" and actual["nativeFixture"] == {"keep": True}, {k: actual.get(k) for k in ["gatewayMode", "theme", "nativeFixture"]}
     print("PASS: explicit gateway mode, theme and unknown user settings survive", flush=True)
     stop()
     write_settings(json.dumps({"gatewayMode": "on", "theme": "dark", "nativeFixture": {"recovered": True}}).encode())

@@ -38,27 +38,68 @@ final class ApkUpdater implements AutoCloseable {
     private final AtomicBoolean busy = new AtomicBoolean();
     private volatile boolean closed;
     private boolean awaitingPermission;
+    private volatile JSONObject available;
+    private volatile String pageStatus = "{\"state\":\"\"}";
+    private volatile Runnable stateListener = () -> {};
+
+    void setStateListener(Runnable listener) { stateListener = listener; }
+    String pageState() {
+        try { return new JSONObject(pageStatus).put("quiet", prefs.getLong("quietUntil", 0) > System.currentTimeMillis()).toString(); }
+        catch (org.json.JSONException e) { throw new IllegalStateException(e); }
+    }
+    void hideFromPage(boolean hide) {
+        prefs.edit().putLong("quietUntil", hide ? System.currentTimeMillis() + 3 * 24 * 60 * 60 * 1000L : 0).apply();
+        ui(stateListener);
+    }
+    void checkFromPage() { check(true, false); }
+    void installFromPage() {
+        if (prefs.getLong("download", -1) != -1) { showDownload(); return; }
+        JSONObject update = available;
+        if (update != null) offer(update); else check(true);
+    }
+
+    private void publish(String state, JSONObject update, String error) {
+        try {
+            JSONObject value = new JSONObject().put("state", state);
+            // current is intentionally absent: the web shell compares it to
+            // the core version and would keep reloading for an APK version.
+            if (update != null) value.put("latest", update.getString("versionName"))
+                .put("size", update.getLong("size")).put("url", "https://github.com/" + REPO + "/releases/latest");
+            if (error != null) value.put("error", error);
+            pageStatus = value.toString();
+            ui(stateListener);
+        } catch (org.json.JSONException e) { throw new IllegalArgumentException(e); }
+    }
 
     ApkUpdater(Activity activity) {
         this.activity = activity;
         downloads = activity.getSystemService(DownloadManager.class);
         prefs = activity.getSharedPreferences("apk_updates", Activity.MODE_PRIVATE);
+        try {
+            JSONObject cached = new JSONObject(prefs.getString("release", "{}"));
+            validate(cached);
+            available = cached.getLong("versionCode") > installedVersion() ? cached : null;
+            publish(available == null ? "latest" : "found", cached, null);
+        } catch (Exception ignored) { /* Unknown is checked again, never called latest. */ }
     }
 
     private long installedVersion() throws PackageManager.NameNotFoundException {
         return activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionCode;
     }
 
-    void check(boolean manual) {
+    void check(boolean manual) { check(manual, manual); }
+
+    private void check(boolean manual, boolean showOffer) {
         if (prefs.getLong("download", -1) != -1) {
             if (manual) showDownload(); else resume();
             return;
         }
-        if (!manual && System.currentTimeMillis() - prefs.getLong("checked", 0) < 6 * 60 * 60 * 1000L) return;
+        if (!manual && !pageStatus.equals("{\"state\":\"\"}") && System.currentTimeMillis() - prefs.getLong("checked", 0) < 6 * 60 * 60 * 1000L) return;
         if (!busy.compareAndSet(false, true)) { if (manual) toast("正在检查或下载更新…"); return; }
         if (manual) toast("正在检查安卓 APK 更新…");
+        publish("checking", available, null);
         io.execute(() -> {
-            JSONObject available = null;
+            JSONObject found = null;
             String notice = null;
             try {
                 JSONObject release = readJson("https://api.github.com/repos/" + REPO + "/releases/latest");
@@ -78,14 +119,19 @@ final class ApkUpdater implements AutoCloseable {
                         ("sha256:" + update.getString("sha256")).equals(asset.optString("digest"))) matchingAsset = true;
                 }
                 if (!matchingAsset) throw new Exception("APK 与发布校验信息不一致");
-                prefs.edit().putLong("checked", System.currentTimeMillis()).apply();
+                prefs.edit().putLong("checked", System.currentTimeMillis()).putString("release", update.toString()).apply();
                 if (update.getLong("versionCode") <= installedVersion()) {
                     if (manual) notice = "当前已是最新安卓版本：" + BuildInfo.VERSION_NAME;
-                } else available = update;
-            } catch (Exception e) { if (manual) notice = "检查失败：" + message(e); }
+                } else found = update;
+                available = found;
+                publish(found == null ? "latest" : "found", update, null);
+            } catch (Exception e) {
+                publish("error", available, message(e));
+                if (manual) notice = "检查失败：" + message(e);
+            }
             finally { busy.set(false); }
-            JSONObject found = available;
-            if (found != null) ui(() -> offer(found));
+            JSONObject result = found;
+            if (result != null && showOffer) ui(() -> offer(result));
             else if (notice != null) toast(notice);
         });
     }

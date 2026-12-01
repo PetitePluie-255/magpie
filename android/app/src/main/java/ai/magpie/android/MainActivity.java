@@ -36,21 +36,10 @@ public final class MainActivity extends Activity {
         });
         setContentView(frame);
         updater = new ApkUpdater(this);
-        LinearLayout appBar = new LinearLayout(this);
-        appBar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView appVersion = new TextView(this);
-        appVersion.setText("Magpie Mobile · " + BuildInfo.VERSION_NAME);
-        appVersion.setTextSize(12); appVersion.setPadding(dp(12),0,0,0);
-        appBar.addView(appVersion, new LinearLayout.LayoutParams(0,-1,1));
-        Button apkUpdate = new Button(this); apkUpdate.setText("APK 更新"); apkUpdate.setTextSize(12);
-        apkUpdate.setOnClickListener(v -> updater.check(true));
-        appBar.addView(apkUpdate, new LinearLayout.LayoutParams(-2,-1));
-        frame.addView(appBar, new FrameLayout.LayoutParams(-1,dp(40)));
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(245,244,239));
         web.setVisibility(View.GONE);
         FrameLayout.LayoutParams pageLayout = new FrameLayout.LayoutParams(-1,-1);
-        pageLayout.topMargin = dp(40);
         frame.addView(web, pageLayout);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -64,11 +53,14 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
-                if (isLocalPage(request.getUrl()) && request.getUrl().getPath().startsWith("/api/update")) {
-                    if ("POST".equals(request.getMethod()) && request.getUrl().getPath().equals("/api/update/check"))
-                        main.post(() -> { if (!destroyed) updater.check(true); });
-                    String body = "{\"state\":\"error\",\"error\":\"Android APK updates: use APK 更新 in the app toolbar.\"}";
-                    return new WebResourceResponse("application/json", "UTF-8", new ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                String path = request.getUrl().getPath();
+                if (isLocalPage(request.getUrl()) && ("/api/update".equals(path) || "/api/update/check".equals(path) || "/api/update/install".equals(path) || "/api/update/using".equals(path) || "/api/update/quiet".equals(path))) {
+                    if ("POST".equals(request.getMethod())) {
+                        if ("/api/update/quiet".equals(path)) updater.hideFromPage("1".equals(request.getUrl().getQueryParameter("hidden")));
+                        if ("/api/update/check".equals(path)) main.post(() -> { if (!destroyed) updater.checkFromPage(); });
+                        if ("/api/update/install".equals(path)) main.post(() -> { if (!destroyed) updater.installFromPage(); });
+                    }
+                    return new WebResourceResponse("application/json", "UTF-8", new ByteArrayInputStream(("POST".equals(request.getMethod()) && "/api/update/check".equals(path) ? "{\"state\":\"checking\"}" : updater.pageState()).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
                 }
                 return null;
             }
@@ -81,6 +73,7 @@ public final class MainActivity extends Activity {
             @Override public void onPageFinished(WebView v, String url) {
                 if (isLocalPage(Uri.parse(url))) {
                     web.setVisibility(View.VISIBLE); loading.setVisibility(View.GONE);
+                    refreshUpdateEntry();
                 }
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
@@ -113,7 +106,6 @@ public final class MainActivity extends Activity {
         loading.setGravity(Gravity.CENTER);
         int pad = dp(28); loading.setPadding(pad,pad,pad,pad);
         FrameLayout.LayoutParams loadingLayout = new FrameLayout.LayoutParams(-1,-1);
-        loadingLayout.topMargin = dp(40);
         frame.addView(loading,loadingLayout);
         ImageView mark = new ImageView(this); mark.setImageResource(R.drawable.ic_magpie);
         loading.addView(mark,new LinearLayout.LayoutParams(dp(88),dp(88)));
@@ -130,8 +122,21 @@ public final class MainActivity extends Activity {
         foot.setTextSize(12); foot.setGravity(Gravity.CENTER); foot.setPadding(0,dp(32),0,0); loading.addView(foot);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        updater.setStateListener(this::refreshUpdateEntry);
         connect();
         updater.check(false);
+    }
+
+    private void refreshUpdateEntry() {
+        if (destroyed) return;
+        try (InputStream input = getAssets().open("android-updates.js")) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096]; int count;
+            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            String script = output.toString(java.nio.charset.StandardCharsets.UTF_8.name());
+            String version = org.json.JSONObject.quote(BuildInfo.VERSION_NAME);
+            web.evaluateJavascript(script.replace("ANDROID_VERSION", version), null);
+        } catch (IOException e) { android.util.Log.w("Magpie", "Cannot adapt the page update entry", e); }
     }
 
     private boolean isLocalPage(Uri uri) {
@@ -196,7 +201,7 @@ public final class MainActivity extends Activity {
             .setNeutralButton("更多",(d,w)->new AlertDialog.Builder(this).setItems(new String[]{"启动日志","关于本版本"},(a,i)->{
                 if (i==0) showLogs();
                 else new AlertDialog.Builder(this).setTitle("Magpie Mobile · 社区预览版")
-                    .setMessage("安卓适配 " + BuildInfo.VERSION_NAME + "\n内置 Magpie " + BuildInfo.CORE_VERSION + "\n\n基于 yetone/magpie，本版本由社区适配，非官方发行。\n\n支持本地网关和 Web 管理界面。依赖外部命令行工具的功能尚未适配。可从顶部 APK 更新检查安卓版本。")
+                    .setMessage("安卓适配 " + BuildInfo.VERSION_NAME + "\n内置 Magpie " + BuildInfo.CORE_VERSION + "\n\n基于 yetone/magpie，本版本由社区适配，非官方发行。\n\n支持本地网关和 Web 管理界面。依赖外部命令行工具的功能尚未适配。可从页面更新按钮或设置中的版本检查安卓更新。")
                     .setPositiveButton("上游项目",(b,j)->openExternal(Uri.parse("https://github.com/yetone/magpie")))
                     .setNegativeButton("关闭",null).show();
             }).show()).show();
