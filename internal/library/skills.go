@@ -33,9 +33,13 @@ import (
 // Skill is a folder with a SKILL.md, kept in the library and linked into
 // the agents that get it.
 type Skill struct {
-	Name   string   `json:"name"`
-	Bundle string   `json:"bundle,omitempty"` // the plugin it came with (plugin.go)
-	Source *Source  `json:"source,omitempty"`
+	Name   string  `json:"name"`
+	Bundle string  `json:"bundle,omitempty"` // the plugin it came with (plugin.go)
+	Source *Source `json:"source,omitempty"`
+	// Shared is the folder another computer links the skill from, when
+	// this computer links its own (skill_os.go): Collect carries it in
+	// Source's place, so the others keep theirs. This computer's own.
+	Shared *Source  `json:"shared,omitempty"`
 	Agents []string `json:"agents"`
 	// Hash is of the skill's files as last fetched from GitHub, and Commit
 	// the last commit to have touched its folder there, once a check has
@@ -306,7 +310,7 @@ func ours(p, name string) bool {
 	// a link in a WSL distro is read there (linkTarget), Windows can't;
 	// one to magpie's copy in the distro is magpie's (wsl_skills.go)
 	if to, ok := linkTarget(p); ok {
-		return filepath.Clean(to) == filepath.Clean(skillDir(name)) || inWSLStore(to, name)
+		return samePlace(to, skillDir(name)) || inWSLStore(to, name)
 	}
 	fi, err := os.Lstat(p)
 	if err != nil || linkEntry(fi) {
@@ -317,6 +321,16 @@ func ours(p, name string) bool {
 		return err == nil
 	}
 	return false
+}
+
+// samePlace is whether two paths name one place: on Windows, where a
+// path's case doesn't matter, in any case. A junction to the library's
+// folder written C:\users\… is magpie's own there, and put back as such:
+// taken for the user's, its skill went to the backups and the agent was
+// left a junction to nothing (#8587).
+func samePlace(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
 }
 
 func link(p, name string) error {
@@ -722,6 +736,32 @@ func within(p, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
+// skillsSharers is t's skills folder and ~/.agents/skills, links followed,
+// with the other agents whose folder is t's (sharers) and the agents whose
+// folder ~/.agents/skills is (holders). Every agent's sync looks at every
+// agent's folder, so the folders on the way are looked at once here for the
+// lot (linkmemo.go): looked at for each pair of agents, they were ~40% of
+// internal/library's link lookups (#6903). Called holding mu.
+func skillsSharers(t *Target, all []*Target) (folder, shared string, sharers []string, holders []*Target) {
+	defer scanParts()()
+	folder = realDir(t.Skills)
+	shared = realDir(sharedSkillsDir())
+	sharers = []string{}
+	for _, o := range all {
+		if o.Skills == "" {
+			continue
+		}
+		r := realDir(o.Skills)
+		if o != t && r == folder {
+			sharers = append(sharers, o.Agent.ID)
+		}
+		if r == shared {
+			holders = append(holders, o)
+		}
+	}
+	return folder, shared, sharers, holders
+}
+
 func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 	if res.unreached(t) {
 		return
@@ -738,23 +778,8 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 	// once here, not again for each skill: 15 agents with 40 skills each
 	// followed up to 9,000 folders a sync, seconds of it on Windows (zysicyj
 	// on X).
-	folder := realDir(t.Skills)
-	shared := realDir(sharedSkillsDir())
+	folder, shared, sharers, holders := skillsSharers(t, all)
 	isShared := folder == shared
-	sharers := []string{}
-	var holders []*Target // the agents whose folder ~/.agents/skills is
-	for _, o := range all {
-		if o.Skills == "" {
-			continue
-		}
-		r := realDir(o.Skills)
-		if o != t && r == folder {
-			sharers = append(sharers, o.Agent.ID)
-		}
-		if r == shared {
-			holders = append(holders, o)
-		}
-	}
 	cp := l.copies(t, sharers)
 	// an agent that reads ~/.agents/skills as well as its own folder finds
 	// a skill magpie put there for another (Kimi Code) already: a link in
@@ -972,6 +997,15 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 				} else {
 					res.changed(id)
 				}
+			}
+			continue
+		}
+		if isScience(id) && scienceShipped(p) {
+			// one Claude Science ships, which it puts back over any other
+			// at each start (science.go): the library's isn't given it
+			if s.gives(id) {
+				res.Problems = append(res.Problems, Problem{Agent: id, What: "skill:" + s.Name,
+					Error: fmt.Sprintf("%s has a skill of its own called %s, which it puts back each time it starts: give the library's another name to have it there", t.Agent.Name, s.Name)})
 			}
 			continue
 		}
@@ -2326,6 +2360,9 @@ func skillsAgents(names, agents []string, on bool) (*Result, error) {
 				return fmt.Errorf("no skill called %s", name)
 			}
 		}
+		if !on {
+			agents = withTwins(agents, "skills") // twins.go
+		}
 		for _, s := range l.Skills {
 			if names != nil && !slices.Contains(names, s.Name) {
 				continue
@@ -2383,15 +2420,18 @@ func removeSkills(names []string, keep, back bool) (*Result, error) {
 		return nil, fmt.Errorf("no skills to remove")
 	}
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
-	var failed []Problem
+	var failed, warnings []Problem
 	res, err := change(func(l *Library) error {
 		stamp := time.Now().Format("2006-01-02_15-04-05.000")
 		if !keep {
 			stamp = ""
 		}
 		for _, name := range names {
-			if err := removeSkillHow(l, name, stamp, back); err != nil {
+			warning, err := removeSkillHow(l, name, stamp, back)
+			if err != nil {
 				failed = append(failed, Problem{What: "skill:" + name, Error: err.Error()})
+			} else if warning != nil {
+				warnings = append(warnings, *warning)
 			}
 		}
 		if len(failed) == len(names) {
@@ -2401,6 +2441,7 @@ func removeSkills(names []string, keep, back bool) (*Result, error) {
 	})
 	if res != nil {
 		res.Unremoved = failed
+		res.Problems = append(warnings, res.Problems...)
 	}
 	return res, err
 }
@@ -2410,24 +2451,26 @@ func removeSkills(names []string, keep, back bool) (*Result, error) {
 // user's taken away. The entry goes only once its folder has. One brought
 // in from the agents goes back to them.
 func removeSkill(l *Library, name, stamp string) error {
-	return removeSkillHow(l, name, stamp, true)
+	_, err := removeSkillHow(l, name, stamp, true)
+	return err
 }
 
 // removeSkillHow is removeSkill; with giveBack false one brought in from
 // the agents is taken out as any other, with what the import brought in
 // (DeleteSkill).
-func removeSkillHow(l *Library, name, stamp string, giveBack bool) error {
+func removeSkillHow(l *Library, name, stamp string, giveBack bool) (*Problem, error) {
 	i := slices.IndexFunc(l.Skills, func(s *Skill) bool { return s.Name == name })
 	if i < 0 {
-		return fmt.Errorf("no skill called %s", name)
+		return nil, fmt.Errorf("no skill called %s", name)
 	}
 	s := l.Skills[i]
 	// brought in from the agents: it goes back to them as it was
 	back := false
-	if giveBack && canPutBack(s) {
+	puttingBack := giveBack && canPutBack(s)
+	if puttingBack {
 		var err error
 		if back, err = putBack(s); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// brought in from ~/.agents/skills by a link, and deleted: that entry
@@ -2442,6 +2485,7 @@ func removeSkillHow(l *Library, name, stamp string, giveBack bool) error {
 	// entry in ~/.agents/skills, or the library's own folder when it is
 	// the one the CLI wrote there (handed over)
 	cliGone := ""
+	var warning *Problem
 	if shared != "" {
 		cliGone = filepath.Base(shared)
 	}
@@ -2451,24 +2495,41 @@ func removeSkillHow(l *Library, name, stamp string, giveBack bool) error {
 		// its folder is gone already: only the entry goes
 	case err == nil && (fi.Mode()&fs.ModeSymlink != 0 || linked(p)): // a junction too, as the page says
 		if err := os.Remove(p); err != nil { // a folder of the user's: only the link goes
-			return err
+			return nil, err
 		}
 	default:
 		if cliGone == "" && (s.Source == nil || within(realDir(s.Source.Dir), realDir(sharedSkillsDir()))) && (&tracer{}).lockRepo(name, p) != "" {
 			cliGone = name
 		}
-		if err := dropSkillFolder(p, name, stamp); err != nil {
-			return err
+		// one that was to go back to its agent and couldn't (a folder of
+		// the user's in its place) is kept with the backups even when
+		// none was asked for: this is its only copy now (#8587)
+		keepAt := stamp
+		if puttingBack && keepAt == "" {
+			keepAt = time.Now().Format("2006-01-02_15-04-05.000")
+		}
+		if err := dropSkillFolder(p, name, keepAt); err != nil {
+			return nil, err
+		}
+		if puttingBack {
+			aside := filepath.Join(BackupDir(), keepAt, "skills", name)
+			warning = &Problem{What: "skill:" + name, Error: fmt.Sprintf("Could not put %s back in %s; its files are in %s", name, s.Home.Dir, aside)}
+			for _, entry := range s.Home.Entries {
+				if entry.Path == s.Home.Dir {
+					warning.Agent = entry.Agent
+					break
+				}
+			}
 		}
 	}
 	if shared != "" {
 		if linked(shared) {
 			// it links on to a folder elsewhere: that folder stays
 			if err := os.Remove(shared); err != nil {
-				return err
+				return nil, err
 			}
 		} else if err := dropSkillFolder(shared, name, stamp); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if cliGone != "" {
@@ -2482,7 +2543,7 @@ func removeSkillHow(l *Library, name, stamp string, giveBack bool) error {
 	// a group the user put it in is its, not its name's: another skill
 	// called so later is not in it
 	l.pruneSkillGroups()
-	return nil
+	return warning, nil
 }
 
 // dropSkillFolder deletes a skill's folder p (no stamp) or moves it to
@@ -2525,6 +2586,11 @@ func UseLibrarySkills(names []string, agentID string) (*Result, error) {
 func takeLibrary(l *Library, ss []*Skill, t *Target) error {
 	if len(t.Desktop) > 0 {
 		return fmt.Errorf("Claude Desktop keeps its own %s: it can't be put aside for the library's, only kept", ss[0].Name)
+	}
+	if t.OMB != "" {
+		// listed in OpenMausBot's index as brought in from another app,
+		// which its own Skills settings take out
+		return fmt.Errorf("OpenMausBot keeps its own %s: it can't be put aside for the library's, only kept", ss[0].Name)
 	}
 	// its own by a name is the user's in ~/.agents/skills, which it reads
 	// besides its own folder: that one is set aside (every other reader of
@@ -2619,7 +2685,7 @@ func SettleOwnSkills(own map[string][]string, useLibrary bool) (*Result, error) 
 				keepOwn(ss, t)
 				continue
 			}
-			if len(t.Desktop) > 0 {
+			if t.indexed() {
 				continue
 			}
 			if err := takeLibrary(l, ss, t); err != nil {
@@ -2709,7 +2775,7 @@ func foundSkills(l *Library) []FoundSkill {
 	for _, t := range Targets() {
 		// Claude Desktop's are its own, built in or made there, kept in its
 		// manifest: one brought in would leave it a link it can't read from
-		if t.Skills != "" && t.Desktop == nil {
+		if t.Skills != "" && !t.indexed() {
 			places = append(places, place{dir: t.Skills, agent: t.Agent.ID})
 		}
 	}
@@ -2725,6 +2791,11 @@ func foundSkills(l *Library) []FoundSkill {
 				continue
 			}
 			p := filepath.Join(pl.dir, name)
+			// Claude Science's own, which it puts back at each start, and
+			// its plugins' (science.go)
+			if isScience(pl.agent) && scienceOwn(p) {
+				continue
+			}
 			f := byName[name]
 			// magpie's link to the library's folder is an agent having the
 			// one found there
