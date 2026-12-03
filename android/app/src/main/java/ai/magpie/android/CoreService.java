@@ -15,6 +15,21 @@ public final class CoreService extends Service {
     private volatile boolean stopping;
     private Thread worker;
     private volatile LoopbackProxy proxy;
+    private static final java.util.concurrent.atomic.AtomicReference<DshGoBridge> dshGo = new java.util.concurrent.atomic.AtomicReference<>();
+    private volatile DshGoBridge ownDshGo;
+
+    static String dshGoProblem() { DshGoBridge bridge = dshGo.get(); return bridge == null ? null : bridge.problem(); }
+
+    static String dshGoVersion() { DshGoBridge bridge = dshGo.get(); return bridge == null ? null : bridge.version(); }
+
+    static void syncDshGo(String phase) throws Exception {
+        DshGoBridge bridge = dshGo.get();
+        if (bridge == null) throw new IOException("DSH Go 配置桥接未就绪，请检查 root 授权后重新连接服务。");
+        if ("before".equals(phase)) bridge.beginAction();
+        else if ("after".equals(phase)) bridge.finishAction(true);
+        else if ("cancel".equals(phase)) bridge.finishAction(false);
+        else throw new IOException("DSH Go 同步阶段无效");
+    }
 
     static synchronized String key(Context context) {
         var prefs = context.getSharedPreferences("private", MODE_PRIVATE);
@@ -75,6 +90,21 @@ public final class CoreService extends Service {
             env.put("DO_NOT_TRACK", "1");
             env.put("MAGPIE_NO_ACCOUNTS", "1");
             env.put("NO_COLOR", "1");
+            try {
+                getPackageManager().getApplicationInfo(DshGoBridge.PACKAGE, 0);
+                env.put("DSH_HOME", new File(getFilesDir(), "dsh-go-unavailable").getPath());
+                DshGoBridge bridge = new DshGoBridge(this);
+                try {
+                    bridge.prepare();
+                    ownDshGo = bridge;
+                    dshGo.set(bridge);
+                    env.put("DSH_HOME", bridge.directory().getPath());
+                    out.println("已识别 DSH Go 的 web profile（root 配置桥接）"); out.flush();
+                } catch (Exception e) {
+                    bridge.close();
+                    out.println("DSH Go 扫描未完成：" + e.getMessage()); out.flush();
+                }
+            } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
             synchronized (this) {
                 if (stopping) return;
                 proxy = new LoopbackProxy(key(this));
@@ -82,6 +112,7 @@ public final class CoreService extends Service {
                 env.put("HTTPS_PROXY", proxy.address(key(this)));
                 env.put("NO_PROXY", "127.0.0.1,localhost,::1");
                 child = builder.start();
+                if (ownDshGo != null) ownDshGo.watch();
             }
             getSystemService(NotificationManager.class).notify(1, notification("本地网关运行中 · 127.0.0.1:3425"));
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(child.getInputStream()))) {
@@ -100,6 +131,8 @@ public final class CoreService extends Service {
             try (PrintWriter out = new PrintWriter(new FileWriter(log, true))) { out.println("启动失败：" + e); }
             catch (IOException ignored) { }
         } finally {
+            DshGoBridge bridge = ownDshGo; ownDshGo = null;
+            if (bridge != null) { dshGo.compareAndSet(bridge, null); bridge.close(); }
             if (proxy != null) { proxy.close(); proxy = null; }
             child = null;
             if (!stopping) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); }
@@ -108,6 +141,8 @@ public final class CoreService extends Service {
 
     @Override public void onDestroy() {
         stopping = true;
+        DshGoBridge bridge = ownDshGo;
+        if (bridge != null) bridge.close();
         Process process;
         synchronized (this) { process = child; }
         if (process != null) {

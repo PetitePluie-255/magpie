@@ -54,6 +54,22 @@ public final class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
                 String path = request.getUrl().getPath();
+                if (isLocalPage(request.getUrl()) && "/api/android/dsh-go/status".equals(path)) {
+                    String version = CoreService.dshGoVersion();
+                    String body = "{\"ready\":" + (version != null) + ",\"version\":" + org.json.JSONObject.quote(version == null ? "" : version) + ",\"error\":" + org.json.JSONObject.quote(CoreService.dshGoProblem() == null ? "" : CoreService.dshGoProblem()) + "}";
+                    return new WebResourceResponse("application/json", "UTF-8", 200, "OK", java.util.Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                }
+                if (isLocalPage(request.getUrl()) && "/api/android/dsh-go/sync".equals(path)) {
+                    int code = 200; String body = "{}";
+                    try {
+                        if (!"POST".equals(request.getMethod())) throw new IOException("POST required");
+                        CoreService.syncDshGo(request.getUrl().getQueryParameter("phase"));
+                    } catch (Exception e) {
+                        code = 409;
+                        body = "{\"error\":" + org.json.JSONObject.quote(e.getMessage()) + "}";
+                    }
+                    return new WebResourceResponse("application/json", "UTF-8", code, code == 200 ? "OK" : "Conflict", java.util.Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                }
                 if (isLocalPage(request.getUrl()) && ("/api/update".equals(path) || "/api/update/check".equals(path) || "/api/update/install".equals(path) || "/api/update/using".equals(path) || "/api/update/quiet".equals(path))) {
                     if ("POST".equals(request.getMethod())) {
                         if ("/api/update/quiet".equals(path)) updater.hideFromPage("1".equals(request.getUrl().getQueryParameter("hidden")));
@@ -136,6 +152,11 @@ public final class MainActivity extends Activity {
             String script = output.toString(java.nio.charset.StandardCharsets.UTF_8.name());
             String version = org.json.JSONObject.quote(BuildInfo.VERSION_NAME);
             web.evaluateJavascript(script.replace("ANDROID_VERSION", version), null);
+            try (InputStream dsh = getAssets().open("android-dsh.js")) {
+                output.reset();
+                while ((count = dsh.read(buffer)) != -1) output.write(buffer, 0, count);
+                web.evaluateJavascript(output.toString(java.nio.charset.StandardCharsets.UTF_8.name()), null);
+            }
         } catch (IOException e) { android.util.Log.w("Magpie", "Cannot adapt the page update entry", e); }
     }
 

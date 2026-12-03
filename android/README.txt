@@ -35,9 +35,15 @@ DSH Go 如何配置 Magpie
 
 Agents
 全新安装默认显示 Agents；已有明确的网关模式选择会保留。
-当前没有跨应用读取 DSH Go 私有目录的适配，显示 Agents 不等于能扫描它的配置。
-手动接入后，Magpie 可以将 DSH Go 经网关的请求识别为 dsh。
-其他 App 的配置、命令行工具、插件运行时、MCP/技能同步并未因此获得跨应用访问能力。
+安装 DSH Go（io.github.ccch1mneyyy.dsh_app）并为 Magpie 授予 root 后，启动时会识别其内置引擎与 web profile。
+实际配置目录为 /data/user/0/io.github.ccch1mneyyy.dsh_app/files/runtime/rootfs/root/.dsh。
+Agent 页中的 DeepSeek Harness 会带有 DSH Go 引擎版本标签；未接入时，可在“显示全部”中展开。
+普通网关进程保持应用自身 UID，root 仅用于有明确文件列表的配置桥接；需要支持 su -M 的 root 管理器。
+桥接只读取模型配置、凭据文件和 profile 定义，不读取会话数据库、附件或聊天记录。
+扫描和后台刷新仅从原文件读取；上游核心在副本中自动更新模型列表的行为不会写回 DSH Go。
+只有在 Magpie 中主动接入或选择模型才提交配置；写回校验旧哈希、传输哈希，并保留原 UID/GID、文件权限与 SELinux 标签。
+原文件发生并发修改时重新读取并提示重选；每次覆盖前的副本保存在 Magpie 私有目录 files/dsh-go-backups 中。
+无 root 时仍可按上面的网关方式手动接入。其他 App、DSH Go 的命令执行、MCP/技能及会话同步尚未适配。
 
 自动构建与发布
 工作流：.github/workflows/android-apk.yml，名称 Android APK。
@@ -76,6 +82,9 @@ python3 android/tests/defaults_device.py --serial emulator-5554
 以上独立设置回归使用无网络、无服务的临时测试包，不会停止 Magpie 或修改其数据。
 此回归在测试期间关闭模拟器网络并在最后恢复；不会触碰实体手机。
 构建工作流检查签名和发布信息，但不会自动验证每个上游核心在设备上的所有运行行为。
+node --test android/tests/dsh_page.test.cjs
+python3 android/tests/dsh_bridge_device.py --serial emulator-5554
+DSH 桥接测试在模拟器临时目录中运行真实 root 文件脚本，覆盖并发修改、传输截断、重试、删除和权限保留，不使用真实 App 数据。
 
 已完成的真实接入验证：Android 14 ARM64，DSH Go 1.5.0 → Magpie → 火山 Agent Plan，真实回复成功，请求识别为 dsh。
 未全面验证：真实订阅登录、所有插件、工具调用、多轮会话、长时间锁屏、厂商后台限制。

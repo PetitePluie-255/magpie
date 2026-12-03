@@ -11,6 +11,7 @@ contains build instructions, DSH Go configuration and current limitations.
 | Foreground service | Own the executable, private HOME, gateway lifetime and notification | [CoreService.java](../../android/app/src/main/java/ai/magpie/android/CoreService.java) |
 | Platform defaults | Before the core starts, default Agents to visible without overriding explicit gateway mode; disable unsupported core automatic updates | [AndroidDefaults.java](../../android/app/src/main/java/ai/magpie/android/AndroidDefaults.java) |
 | Network adapter | Authenticated loopback proxy using Android DNS; HTTPS remains a TLS byte tunnel | [LoopbackProxy.java](../../android/app/src/main/java/ai/magpie/android/LoopbackProxy.java) |
+| DSH Go discovery | Verify the installed engine manifest, mirror only allowlisted profile/model files, synchronize through a bounded root bridge | [DshGoBridge.java](../../android/app/src/main/java/ai/magpie/android/DshGoBridge.java), [android-dsh.js](../../android/app/src/main/assets/android-dsh.js) |
 | Native window | Local authenticated WebView, external links in the browser, core updater requests redirected to the APK update entry | [MainActivity.java](../../android/app/src/main/java/ai/magpie/android/MainActivity.java) |
 | APK updater | Read the fork release, compare Android version, download, verify SHA-256/package/version/signer, ask Android to install | [ApkUpdater.java](../../android/app/src/main/java/ai/magpie/android/ApkUpdater.java) |
 | Official core | Local default release lock; CI discovers new locks from official GitHub asset digests | [core.json](../../android/core.json), [fetch_core.py](../../android/fetch_core.py) |
@@ -28,7 +29,35 @@ Absent `gatewayMode` becomes `off`; an explicit `on` or automatic mode is
 preserved. Unsupported core auto-update/download are disabled on each start.
 A one-time private marker enables the page update pill previously forced off
 by old APKs; later user choices are preserved.
-No configuration is written into another Android app.
+On devices without DSH Go/root access, no cross-app configuration is written.
+
+## Root-backed DSH Go configuration
+
+For the explicitly queried package `io.github.ccch1mneyyy.dsh_app`, the bridge
+checks the actual installed engine manifest under `runtime/rootfs/opt/dsh`
+and reads `runtime/rootfs/root/.dsh`. It imports only home-level model settings,
+`.env`, `.credentials.yaml`, and each profile's Cordis definition/patch.
+Sessions, attachments, databases, skills and instruction files are excluded.
+The unprivileged gateway receives the private mirror via `DSH_HOME`; only the
+bounded bridge uses `su -M` to cross Android's per-app mount isolation.
+
+The page labels this verified runtime as DSH Go instead of treating its
+absence from Android's PATH as an uninstalled CLI. The regular core retains
+ownership of YAML/model semantics. Source state is refreshed read-only periodically; unsolicited core catalog
+rewrites in the mirror are discarded, never published during discovery.
+Normal page model/connect/disconnect operations reserve a bounded action
+window and wait for synchronization
+both before and after the core action. Requests for other agents are passed
+through normally. Root failure is reported, not interpreted as empty config.
+
+Each source write is staged, its input digest verified, its previous source
+digest checked before replacement, and UID/GID/mode/SELinux label preserved.
+An independent source edit detected during synchronization is retained and
+reimported, with an error instead of reporting a successful model pick.
+Backups live under the host's private `files/dsh-go-backups` directory.
+Transactions are per file; this is not an atomic multi-file transaction with
+the independently running DSH engine. CLI execution and Library/MCP/skills
+or conversation synchronization across the two apps are outside this adapter.
 
 The release workflow checks every six hours and on Android source pushes.
 It compares the official asset digest and this fork's Android/workflow tree
@@ -78,9 +107,9 @@ Unknown/incomplete metadata, a mismatched size/hash/package/version/signer,
 or an unexpected repository prevents installation. Network/API failures
 do not report the app as current. Download failures remove only the failed
 download. Android background policy still governs the foreground service.
-DSH Go can use the loopback gateway manually, but its private config is not
-automatically discovered or modified. A request recognized as `dsh` is
-usage attribution, not config discovery.
+DSH Go can use the loopback gateway manually without root. With the root
+bridge it is discovered from its real installed runtime/configuration. A
+request recognized as `dsh` alone remains usage attribution.
 
 Run `python3 -m unittest discover -s android/tests -p 'test_*.py' -v` for
 network-free release fixtures and the README's isolated emulator command
