@@ -27,15 +27,20 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.rgb(245,244,239));
         if (Build.VERSION.SDK_INT >= 30) frame.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            return insets;
+            // The native host owns safe areas, including the keyboard. Do not
+            // apply them again in WebView or CSS env(safe-area-inset-*).
+            return WindowInsets.CONSUMED;
         });
         setContentView(frame);
+        frame.requestApplyInsets();
         updater = new ApkUpdater(this);
+        if (getPackageName().endsWith(".lab")) WebView.setWebContentsDebuggingEnabled(true);
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(245,244,239));
         web.setVisibility(View.GONE);
@@ -150,6 +155,18 @@ public final class MainActivity extends Activity {
             byte[] buffer = new byte[4096]; int count;
             while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
             String script = output.toString(java.nio.charset.StandardCharsets.UTF_8.name());
+            try (InputStream css = getAssets().open("android-layout.css")) {
+                output.reset();
+                while ((count = css.read(buffer)) != -1) output.write(buffer, 0, count);
+                String layout = "(() => { document.documentElement.classList.add('android-host');"
+                    + "let style = document.getElementById('android-layout-style');"
+                    + "if (!style) { style = document.createElement('style');"
+                    + "style.id = 'android-layout-style'; document.head.append(style); }"
+                    + "style.textContent = "
+                    + org.json.JSONObject.quote(output.toString(java.nio.charset.StandardCharsets.UTF_8.name()))
+                    + "; })()";
+                web.evaluateJavascript(layout, null);
+            }
             String version = org.json.JSONObject.quote(BuildInfo.VERSION_NAME);
             web.evaluateJavascript(script.replace("ANDROID_VERSION", version), null);
             try (InputStream dsh = getAssets().open("android-dsh.js")) {

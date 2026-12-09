@@ -13,11 +13,23 @@ contains build instructions, DSH Go configuration and current limitations.
 | Network adapter | Authenticated loopback proxy using Android DNS; HTTPS remains a TLS byte tunnel | [LoopbackProxy.java](../../android/app/src/main/java/ai/magpie/android/LoopbackProxy.java) |
 | DSH Go discovery | Verify the installed engine manifest, mirror only allowlisted profile/model files, synchronize through a bounded root bridge | [DshGoBridge.java](../../android/app/src/main/java/ai/magpie/android/DshGoBridge.java), [android-dsh.js](../../android/app/src/main/assets/android-dsh.js) |
 | Native window | Local authenticated WebView, external links in the browser, core updater requests redirected to the APK update entry | [MainActivity.java](../../android/app/src/main/java/ai/magpie/android/MainActivity.java) |
+| Mobile layout | APK-local responsive install cards and a single native owner for system/keyboard insets | [android-layout.css](../../android/app/src/main/assets/android-layout.css), [MainActivity.java](../../android/app/src/main/java/ai/magpie/android/MainActivity.java) |
 | APK updater | Read the fork release, compare Android version, download, verify SHA-256/package/version/signer, ask Android to install | [ApkUpdater.java](../../android/app/src/main/java/ai/magpie/android/ApkUpdater.java) |
 | Official core | Local default release lock; CI discovers new locks from official GitHub asset digests | [core.json](../../android/core.json), [fetch_core.py](../../android/fetch_core.py) |
 | Build and publication | Build with SDK tools, sign with the persistent key, publish machine-readable metadata and APK | [build.py](../../android/build.py), [release.py](../../android/release.py), [workflow](../../.github/workflows/android-apk.yml) |
 
 ## State transitions and contracts
+
+On Android 11 and later the window lays out edge-to-edge and the host applies
+system bars, display cutout and keyboard insets exactly once. It consumes
+those insets before the WebView, avoiding a second safe-area spacer. Earlier
+Android versions retain the platform's fitted-window behavior. The local
+page adapter installs an idempotent stylesheet on each page load. On narrow
+or touch-screen layouts, agent install cards stack their identity and command
+groups. Each command wraps inside a bounded grid with its own copy button;
+copying still uses the original command string, not the visual line breaks.
+The overrides stay in the APK and apply to downloaded official core assets.
+Only the isolated `.lab` variant enables WebView debugging for emulator tests.
 
 The service reads the current settings and applies platform settings atomically before starting the core.
 The core's permanent `.bak` is read only when the base is absent; it must never
@@ -118,3 +130,12 @@ ZIP alignment. A new core's full runtime behavior and native installer
 flow require device verification; a successful build alone does not prove
 those paths. The upstream Go and desktop browser suites are not run for
 this Android-only wrapper; upstream Go and web assets are unchanged.
+
+After installing and opening a `.lab` APK in an emulator, run
+`ADB=/path/to/adb node android/tests/layout_device.cjs emulator-5554`
+with Node 22 or later. It attaches only to that emulator's lab WebView,
+checks five viewport sizes and five languages, verifies command/copy bounds,
+proves that removing the adapter reproduces the overflow, and smoke-checks
+Sessions, Library, Providers and Settings. It restores emulation and locale
+and removes its temporary debug forward. This does not replace native inset,
+rotation and keyboard checks on the emulator's Android window.
