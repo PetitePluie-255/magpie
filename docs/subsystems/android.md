@@ -1,7 +1,8 @@
 # Android APK host and releases
 
-This fork's Android app wraps an official, checksum-verified Android ARM64
-core. It does not use the desktop Wails host. [android/README.txt](../../android/README.txt)
+This fork's Android app wraps an Android ARM64 core built from the official
+release's source tag with a structured-search compatibility patch. The
+official binary is checksum-verified before source compilation. It does not use the desktop Wails host. [android/README.txt](../../android/README.txt)
 contains build instructions, DSH Go configuration and current limitations.
 
 ## Responsibilities and source of truth
@@ -15,7 +16,7 @@ contains build instructions, DSH Go configuration and current limitations.
 | Native window | Local authenticated WebView, external links in the browser, core updater requests redirected to the APK update entry | [MainActivity.java](../../android/app/src/main/java/ai/magpie/android/MainActivity.java) |
 | Mobile layout | APK-local responsive install cards and a single native owner for system/keyboard insets | [android-layout.css](../../android/app/src/main/assets/android-layout.css), [MainActivity.java](../../android/app/src/main/java/ai/magpie/android/MainActivity.java) |
 | APK updater | Read the fork release, compare Android version, download, verify SHA-256/package/version/signer, ask Android to install | [ApkUpdater.java](../../android/app/src/main/java/ai/magpie/android/ApkUpdater.java) |
-| Official core | Local default release lock; CI discovers new locks from official GitHub asset digests | [core.json](../../android/core.json), [fetch_core.py](../../android/fetch_core.py) |
+| Release core | Verify the official asset, check out its source tag, apply and test the search patch, compile Android ARM64 and preserve both hashes | [core.json](../../android/core.json), [fetch_core.py](../../android/fetch_core.py), [build_core.py](../../android/build_core.py), [search-citations.patch](../../android/core-patches/search-citations.patch) |
 | Build and publication | Build with SDK tools, sign with the persistent key, publish machine-readable metadata and APK | [build.py](../../android/build.py), [release.py](../../android/release.py), [workflow](../../.github/workflows/android-apk.yml) |
 
 ## State transitions and contracts
@@ -74,8 +75,27 @@ or conversation synchronization across the two apps are outside this adapter.
 The release workflow checks every six hours and on Android source pushes.
 It compares the official asset digest and this fork's Android/workflow tree
 fingerprint with the latest APK release. It skips an unchanged publication.
-It follows released Android binaries, not upstream main merges. An upstream
+It follows released versions, not upstream main merges. An upstream
 asset without a valid SHA-256 refuses a build. A failed read remains an error.
+
+The release source is checked out from `yetone/magpie` at the exact stable
+version tag. `build_core.py` applies the canonical patch and runs its gateway
+regressions before cross-compiling. A patch conflict or test failure stops
+publication. Future upstream fixes must be reviewed before retiring the patch.
+The patch preserves native `url_citation` URLs, titles and summaries that Ark
+places on message annotations when `action.sources` is absent. Whole-response
+normalization carries those sources before removing citations without OpenAI's
+required character offsets. Streaming decoding holds source-less searches until
+their message/terminal annotations arrive, retaining each search invocation and
+attaching response-wide citations to the last pending search. URLs in generated
+prose are never promoted to search hits, and citations without a search do not
+create one. Known action sources retain their existing handling.
+
+The temporary core lock records `officialSha256`, the compiled `sha256`,
+`coreSourceRevision` and `builtCoreVersion`. The update feed keeps the official
+digest as `upstreamSha256` for release tracking and records the patched core's
+digest separately. The source-built core identifies itself with the
+`-android.search1` suffix. The original lock remains supported by build.py.
 
 APK `versionCode` is `1000000 + github.run_number`. The build explicitly replaces manifest version attributes and checks the signed APK identity/version against the release plan before publication. Releases embed
 `android-update.json` inside a machine marker in the release body as well
@@ -129,7 +149,9 @@ for settings/UI regressions. CI validates compilation, APK signature and
 ZIP alignment. A new core's full runtime behavior and native installer
 flow require device verification; a successful build alone does not prove
 those paths. The upstream Go and desktop browser suites are not run for
-this Android-only wrapper; upstream Go and web assets are unchanged.
+this Android-only wrapper. Source-core builds run the targeted gateway search,
+whole-response and citation regressions before packaging. Full upstream Go and
+desktop suites remain separate checks.
 
 After installing and opening a `.lab` APK in an emulator, run
 `ADB=/path/to/adb node android/tests/layout_device.cjs emulator-5554`

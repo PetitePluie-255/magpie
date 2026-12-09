@@ -55,7 +55,7 @@ def main():
     src = ROOT / "app/src/main"
     generated = BUILD / "generated/ai/magpie/android/BuildInfo.java"
     generated.parent.mkdir(parents=True, exist_ok=True)
-    fields = {"VERSION_NAME": VERSION_NAME, "CORE_VERSION": CORE_LOCK["version"], "UPDATE_REPOSITORY": UPDATE_REPOSITORY}
+    fields = {"VERSION_NAME": VERSION_NAME, "CORE_VERSION": CORE_LOCK.get("builtCoreVersion", CORE_LOCK["version"]), "UPDATE_REPOSITORY": UPDATE_REPOSITORY}
     generated.write_text("package ai.magpie.android;\nfinal class BuildInfo {\n" + "".join(" static final String " + k + " = " + json.dumps(v) + ";\n" for k, v in fields.items()) + "}\n")
     run(TOOLS / "aapt2", "compile", "--dir", src / "res", "-o", BUILD / "compiled")
     run(TOOLS / "aapt2", "link", "-I", PLATFORM, "--manifest", src / "AndroidManifest.xml", "--custom-package", "ai.magpie.android", "--rename-manifest-package", APPLICATION_ID, "--replace-version", "--version-code", str(VERSION_CODE), "--version-name", VERSION_NAME, "--java", BUILD / "generated", "-o", BUILD / "resources.apk", *sorted((BUILD / "compiled").glob("*.flat")))

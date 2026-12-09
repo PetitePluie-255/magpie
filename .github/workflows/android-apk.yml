@@ -62,6 +62,13 @@ jobs:
       - name: Download and verify the official core
         if: steps.plan.outputs.build == 'true'
         run: python3 android/fetch_core.py --lock android/.local/core.json
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: steps.plan.outputs.build == 'true'
+        with:
+          go-version-file: go.mod
+      - name: Build the release source with structured search citations
+        if: steps.plan.outputs.build == 'true'
+        run: python3 android/build_core.py --lock android/.local/core.json --output android/.local/core.json
       - name: Restore the persistent APK signing key
         if: steps.plan.outputs.build == 'true'
         env:

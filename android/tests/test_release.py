@@ -85,4 +85,25 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(plan["build"])
             self.assertEqual(plan["appVersionCode"], 1000007)
 
+    def test_patched_core_keeps_official_digest_for_update_tracking(self):
+        official = release.official_core(self.fixture)
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            apk = directory / "app.apk"
+            apk.write_bytes(b"patched APK")
+            plan = {**official, "officialSha256": official["sha256"], "sha256": "a" * 64,
+                    "builtCoreVersion": "0.1.5194-android.search1", "coreSourceRevision": "upstream-commit",
+                    "repository": "owner/magpie", "releaseTag": "android-v0.1.5194-r8",
+                    "appVersionCode": 1000008, "appVersionName": "0.1.1-r8", "sourceTree": "same-source"}
+            lock = directory / "core.json"
+            lock.write_text(json.dumps(plan))
+            output = directory / "android-update.json"
+            with patch.dict(os.environ, {"GITHUB_SHA": "fork-commit"}):
+                release.manifest(argparse.Namespace(plan=lock, apk=apk, output=output))
+            feed = json.loads(output.read_text())
+            self.assertEqual(feed["upstreamSha256"], official["sha256"])
+            self.assertEqual(feed["coreSha256"], "a" * 64)
+            self.assertEqual(feed["coreVersion"], plan["builtCoreVersion"])
+            self.assertFalse(release.needs_build(feed, official, "same-source"))
+
 if __name__ == "__main__": unittest.main()

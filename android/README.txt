@@ -1,7 +1,7 @@
 Magpie Mobile — Android ARM64 社区适配
 
 这是 yetone/magpie 的独立安卓宿主，Android 8.0+、ARM64，无需 Root 或 Termux。
-复用官方安卓核心及 Web 界面；核心进程、数据和网关在手机本地运行。
+复用上游 Web 界面，从对应正式版本源码构建带搜索兼容补丁的安卓核心；核心进程、数据和网关在手机本地运行。
 App 没有内置账号或 API Key。
 
 下载与更新
@@ -33,6 +33,12 @@ DSH Go 如何配置 Magpie
    必须使用 Magpie 返回的完整模型 ID，例如 volcengine/ark-code-latest；前缀以自己的提供商 ID 为准。
 5. 两个应用都在同一手机上运行时才能使用 127.0.0.1。
 
+DSH 的搜索插件有独立的 Messages 地址与模型设置，聊天模型选择不会自动同步到搜索插件。
+搜索插件接入同一网关时，Messages Base URL 为 http://127.0.0.1:3425/v1，模型使用完整的提供商/模型 ID。
+Magpie 的 searchAll 关闭时，支持原生搜索的供应商自行搜索；开启后由 Magpie 的 searcher 接管。
+搜索兼容补丁保留 Ark 放在 output_text.annotations 中的真实 url_citation，转换为 DSH 读取的结构化来源。
+补丁不从模型回答正文中的网址生成搜索来源。
+
 Agents
 全新安装默认显示 Agents；已有明确的网关模式选择会保留。
 安装 DSH Go（io.github.ccch1mneyyy.dsh_app）并为 Magpie 授予 root 后，启动时会识别其内置引擎与 web profile。
@@ -49,7 +55,8 @@ Agent 页中的 DeepSeek Harness 会带有 DSH Go 引擎版本标签；未接入
 工作流：.github/workflows/android-apk.yml，名称 Android APK。
 默认分支必须含此工作流。本 fork 使用 feat/android-app 作为默认分支；main 保留为上游基线。
 每六小时检查 yetone/magpie-releases 的最新正式发布；也可手动运行。
-它跟踪正式发布的 Android ARM64 核心，不会自动合并上游 main 的代码或执行下载的核心。
+它跟踪正式发布版本，先校验官方 Android ARM64 资产，再检出上游对应版本标签并应用 android/core-patches/search-citations.patch。
+通过搜索回归后从源码构建核心，不会自动合并上游 main。补丁无法应用或测试失败时停止发布，需检查上游是否已修复再更新补丁。
 相同核心哈希与安卓源码已经发布时跳过；安卓源码或工作流变动也会触发新构建。
 工作流校验官方资产 SHA-256，使用持久签名构建并校验 APK，发布 APK、SHA256SUMS 和 android-update.json。
 Release 说明嵌入相同的更新 JSON，App 经 GitHub API 读取，无需额外下载元数据资产。
@@ -63,12 +70,15 @@ ANDROID_KEYSTORE_PASSWORD：签名文件密码
 丢失或更换签名密钥会破坏已安装应用的覆盖升级能力。
 
 本地构建
-需要 Python 3、JDK 17、Android SDK build-tools 与 platform。
+需要 Python 3、Git、Go（版本以 go.mod 为准）、JDK 17、Android SDK build-tools 与 platform。
 python3 android/fetch_core.py
-python3 android/build.py
+python3 android/build_core.py --lock android/core.json
+CORE_LOCK_PATH=android/.local/patched-core.json python3 android/build.py
 SDK 从 ANDROID_HOME 读取，默认使用 Mac 的 ~/Library/Android/sdk。
 自动选取已安装的最高 SDK/platform；ANDROID_BUILD_TOOLS、ANDROID_PLATFORM 可显式指定。
-默认核心由 android/core.json 固定；CI 使用已校验的上游发布计划作为临时 core lock。
+默认核心版本由 android/core.json 固定；源码构建另写 android/.local/patched-core.json，包含补丁核心哈希与 officialSha256。
+CI 使用已校验的上游发布计划作为临时 core lock。
+更新清单分别记录官方资产哈希、补丁核心哈希及上游源码提交，避免自动跟踪时重复构建。
 CORE_LOCK_PATH、APP_VERSION_CODE、APP_VERSION_NAME、UPDATE_REPOSITORY、APK_OUTPUT 可覆盖构建参数。
 APK_KEYSTORE、APK_KEYSTORE_PASSWORD、APK_KEY_ALIAS 可指定签名；本地默认签名仅作预览。
 输出默认位于 android/dist/，默认预览签名位于 android/.local/，均不提交 git。

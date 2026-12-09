@@ -1,0 +1,364 @@
+--- a/internal/gateway/responses.go
++++ b/internal/gateway/responses.go
+@@ -49,7 +49,10 @@
+ 	Action *struct {
+ 		Query   string `json:"query"`
+ 		Sources []struct {
+-			URL string `json:"url"`
++			URL         string `json:"url"`
++			Title       string `json:"title"`
++			Summary     string `json:"summary"`
++			PublishTime string `json:"publish_time"`
+ 		} `json:"sources"`
+ 	} `json:"action,omitempty"`
+ }
+@@ -1746,13 +1749,14 @@
+ // the deltas that would make the arguments whole JSON wait for the call's
+ // done events (jsonWhole), and the call is given what they add to it.
+ type responsesDecoder struct {
+-	started bool
+-	called  bool            // a function call was streamed
+-	calling bool            // a function call is open
+-	sent    strings.Builder // the open call's argument deltas given so far
+-	held    string          // its deltas since they made whole JSON, not given yet
+-	whole   jsonWhole       // where its deltas stand in their JSON
+-	full    string          // the open call's arguments as its done events give them
++	searches responseSearchCitations
++	started  bool
++	called   bool            // a function call was streamed
++	calling  bool            // a function call is open
++	sent     strings.Builder // the open call's argument deltas given so far
++	held     string          // its deltas since they made whole JSON, not given yet
++	whole    jsonWhole       // where its deltas stand in their JSON
++	full     string          // the open call's arguments as its done events give them
+ 	// waiting are the calls added but not given yet, in the order added;
+ 	// giving, while it lasts, is the call whose lines are being given
+ 	waiting []*rCall
+@@ -2022,6 +2026,7 @@
+ 			d.full = ev.Arguments
+ 		}
+ 	case "response.output_item.done":
++		d.searches.message(ev.Item)
+ 		if ev.Item.Type == "function_call" {
+ 			if d.giving == nil {
+ 				if c := d.waitingCall(ev.Item.ID, ev.OutputIndex); c != nil {
+@@ -2068,12 +2073,13 @@
+ 			var hits []Hit
+ 			for _, src := range a.Sources {
+ 				if src.URL != "" {
+-					hits = append(hits, Hit{Title: src.URL, URL: src.URL})
+-				}
+-			}
+-			emit(Event{Kind: KSearch, Text: a.Query, Hits: hits})
++					hits = append(hits, Hit{Title: cmp.Or(src.Title, src.URL), URL: src.URL, Cited: src.Summary, PageAge: src.PublishTime})
++				}
++			}
++			d.searches.search(Event{Kind: KSearch, Text: a.Query, Hits: hits}, emit)
+ 		}
+ 	case "response.completed", "response.incomplete", "response.failed":
++		d.searches.flush(ev.Response.Output, emit)
+ 		d.endCall(emit)
+ 		if ev.Response.Error != nil || ev.Type == "response.failed" || ev.Response.Status == "failed" {
+ 			// a failed response is an error with or without the words
+--- a/internal/gateway/whole_stream.go
++++ b/internal/gateway/whole_stream.go
+@@ -171,6 +171,7 @@
+ 	if json.Unmarshal(v["output"], &output) != nil {
+ 		return nil
+ 	}
++	carryResponseCitations(output)
+ 	if dropOffsetlessCitations(output) {
+ 		v["output"] = raw(output)
+ 	}
+--- /dev/null
++++ b/internal/gateway/responses_search_citations.go
+@@ -0,0 +1,119 @@
++package gateway
++
++import (
++	"encoding/json"
++	"net/url"
++)
++
++// Some Responses providers put sources on the message annotations instead of
++// action.sources. Hold source-less completed searches until those annotations
++// arrive. Never turn URLs in model prose into search results.
++type responseSearchCitations struct {
++	pending []Event
++	hits    []Hit
++}
++
++func (s *responseSearchCitations) search(ev Event, emit func(Event)) {
++	if len(ev.Hits) > 0 {
++		emit(ev)
++		return
++	}
++	s.pending = append(s.pending, ev)
++}
++
++func (s *responseSearchCitations) message(item rItem) {
++	if item.Type != "message" {
++		return
++	}
++	var content []struct {
++		Type        string `json:"type"`
++		Annotations []struct {
++			Type        string `json:"type"`
++			URL         string `json:"url"`
++			Title       string `json:"title"`
++			Summary     string `json:"summary"`
++			PublishTime string `json:"publish_time"`
++		} `json:"annotations"`
++	}
++	if json.Unmarshal(item.Content, &content) != nil {
++		return
++	}
++	for _, part := range content {
++		if part.Type != "output_text" {
++			continue
++		}
++		for _, citation := range part.Annotations {
++			if citation.Type != "url_citation" {
++				continue
++			}
++			u, err := url.Parse(citation.URL)
++			if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
++				continue
++			}
++			duplicate := false
++			for _, hit := range s.hits {
++				if hit.URL == citation.URL {
++					duplicate = true
++					break
++				}
++			}
++			if duplicate {
++				continue
++			}
++			title := citation.Title
++			if title == "" {
++				title = citation.URL
++			}
++			s.hits = append(s.hits, Hit{URL: citation.URL, Title: title, Cited: citation.Summary, PageAge: citation.PublishTime})
++		}
++	}
++}
++
++func (s *responseSearchCitations) flush(items []rItem, emit func(Event)) {
++	for _, item := range items {
++		s.message(item)
++	}
++	// Annotations identify response-wide sources, not an individual query. Keep
++	// every search invocation, carrying the aggregate with the last pending one.
++	for i, ev := range s.pending {
++		if i == len(s.pending)-1 {
++			ev.Hits = s.hits
++		}
++		emit(ev)
++	}
++	s.pending = nil
++	s.hits = nil
++}
++
++// Whole-to-stream normalization removes offsetless annotations for Responses
++// clients. Preserve their real sources on a source-less search before that
++// cleanup, so translated clients can still receive them.
++func carryResponseCitations(output []obj) {
++	var state responseSearchCitations
++	last := -1
++	var action obj
++	for i, item := range output {
++		state.message(rItem{Type: str(item, "type"), Content: item["content"]})
++		if str(item, "type") != "web_search_call" {
++			continue
++		}
++		var a obj
++		if json.Unmarshal(item["action"], &a) != nil || str(a, "query") == "" {
++			continue
++		}
++		var sources []json.RawMessage
++		if json.Unmarshal(a["sources"], &sources) == nil && len(sources) > 0 {
++			continue
++		}
++		last, action = i, a
++	}
++	if last < 0 || len(state.hits) == 0 {
++		return
++	}
++	sources := make([]map[string]string, 0, len(state.hits))
++	for _, hit := range state.hits {
++		sources = append(sources, map[string]string{"type": "url", "url": hit.URL, "title": hit.Title, "summary": hit.Cited, "publish_time": hit.PageAge})
++	}
++	action["sources"] = raw(sources)
++	output[last]["action"] = raw(action)
++}
+--- /dev/null
++++ b/internal/gateway/responses_search_citations_test.go
+@@ -0,0 +1,93 @@
++package gateway
++
++import (
++	"encoding/json"
++	"os"
++	"testing"
++
++	"github.com/yetone/magpie/internal/provider"
++)
++
++func TestResponsesArkCitationResults(t *testing.T) {
++	raw, err := os.ReadFile("testdata/ark-search-citations.json")
++	if err != nil {
++		t.Fatal(err)
++	}
++	decode := decoder(provider.Responses)
++	var collected collector
++	count := 0
++	for _, event := range wholeEvents(provider.Responses, raw) {
++		body, err := json.Marshal(event.data)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := decode(string(body), func(ev Event) {
++			if ev.Kind == KSearch {
++				count++
++				if len(ev.Hits) != 3 {
++					t.Errorf("expected three native citations, got %v", ev.Hits)
++				}
++			}
++			collected.add(ev)
++		}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if count != 1 {
++		t.Fatalf("search invocations = %d", count)
++	}
++	var reply struct {
++		Content []struct {
++			Type    string `json:"type"`
++			Content []struct {
++				URL string `json:"url"`
++			} `json:"content"`
++		} `json:"content"`
++	}
++	if err := json.Unmarshal(renderAnthropic(collected.finish(), "model"), &reply); err != nil {
++		t.Fatal(err)
++	}
++	results := 0
++	for _, block := range reply.Content {
++		if block.Type == "web_search_tool_result" {
++			results += len(block.Content)
++		}
++	}
++	if results != 3 {
++		t.Fatalf("DSH would receive %d results", results)
++	}
++}
++
++func TestResponsesCitationBoundaries(t *testing.T) {
++	for _, test := range []struct {
++		name       string
++		pending    bool
++		annotation string
++		want       int
++	}{
++		{"real citation", true, `{"type":"url_citation","url":"https://example.org/","title":"A"}`, 1},
++		{"no search", false, `{"type":"url_citation","url":"https://example.org/"}`, 0},
++		{"untrusted scheme", true, `{"type":"url_citation","url":"file:///etc/passwd"}`, 0},
++		{"plain text", true, `{"type":"text","url":"https://example.org/"}`, 0},
++		{"duplicate", true, `{"type":"url_citation","url":"https://example.org/"},{"type":"url_citation","url":"https://example.org/"}`, 1},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			var state responseSearchCitations
++			var out []Event
++			emit := func(ev Event) { out = append(out, ev) }
++			if test.pending {
++				state.search(Event{Kind: KSearch, Text: "query"}, emit)
++			}
++			item := rItem{Type: "message", Content: json.RawMessage(`[{"type":"output_text","text":"https://invented.example","annotations":[` + test.annotation + `]}]`)}
++			state.message(item)
++			state.flush([]rItem{item}, emit)
++			hits := 0
++			for _, ev := range out {
++				hits += len(ev.Hits)
++			}
++			if hits != test.want {
++				t.Fatalf("hits %d, want %d", hits, test.want)
++			}
++		})
++	}
++}
+--- /dev/null
++++ b/internal/gateway/testdata/ark-search-citations.json
+@@ -0,0 +1,71 @@
++{
++  "caching": {
++    "type": "disabled"
++  },
++  "created_at": 1796792752,
++  "id": "resp_ark_fixture",
++  "max_output_tokens": 32768,
++  "model": "ark-experiment/glm-5.3-flash",
++  "object": "response",
++  "output": [
++    {
++      "action": {
++        "query": "Python official documentation python.org",
++        "type": "search"
++      },
++      "id": "ws_02179679275225700000000000000000000ffffac155cdaaf7bea",
++      "status": "completed",
++      "type": "web_search_call"
++    },
++    {
++      "content": [
++        {
++          "annotations": [
++            {
++              "publish_time": "2026-07-27T13:05:00+08:00",
++              "site_name": "Python",
++              "summary": "Python 3.15.2 documentation\nWelcome!This is the official documentation for Python 3.15.2.\nDocumentation sections:\nWhat's new in Python 3.15?\nOr all \"What's new\" documents since Python 2.0\nTutorial\nStart here: a tour of Python's syntax and features\nBuilt-ins reference\nBuilt-in functions and classes\nLibrary reference\nStandard library modules\nLanguage reference\nSyntax and language elements\nPython setup and usage\nHow to install, configure, and use Python\nPython HOWTOs\nIn-depth topic manuals\nInstalling Python modules\nThird-party modules and PyPI.org\nExtending and embedding\nFor C/C++ programmers\nPython's C API\nC API reference\nFAQs\nFrequently asked questions (with answers!)\nDeprecations\nDeprecated functionality\nOther resources:\nPython developer's guide\nInformation on contributing to Python\nPython Packaging User Guide\nResources relating to Python packaging\nAudio/visual talks\nPodcasts, talks, and video presentations from the community\nPython Enhancement Proposals\nIndex of proposed improvements to Python\nStatic Typing with Python\nInformation and guides about Python type safety\nIndices, glossary, and search:\nGlobal module index\nAll modules and libraries\nGeneral index\nAll functions, classes, and terms\nGlossary\nTerms explained\nSearch page\nSearch this documentation\nComplete table of contents\nAll sections and subsections\nProject information:\nReporting issues\nContributing to docs\nDownload the documentation\nHistory and license of Python\nCopyright\nAbout the documentation\nLast updated on Dec 02, 2026 (19:17 UTC).Found a bug ?",
++              "title": "Python 3.15.2 documentation",
++              "type": "url_citation",
++              "url": "https://docs.python.org/3/?v=adwords_netnut%25253Fv%25253Dadwords_netnut"
++            },
++            {
++              "publish_time": "1970-01-01T08:00:00+08:00",
++              "site_name": "Python",
++              "summary": "Python 3.15.2 documentation\nWelcome!This is the official documentation for Python 3.15.2.\nDocumentation sections:\nWhat's new in Python 3.15?\nOr all \"What's new\" documents since Python 2.0\nTutorial\nStart here: a tour of Python's syntax and features\nBuilt-ins reference\nBuilt-in functions and classes\nLibrary reference\nStandard library modules\nLanguage reference\nSyntax and language elements\nPython setup and usage\nHow to install, configure, and use Python\nPython HOWTOs\nIn-depth topic manuals\nInstalling Python modules\nThird-party modules and PyPI.org\nExtending and embedding\nFor C/C++ programmers\nPython's C API\nC API reference\nFAQs\nFrequently asked questions (with answers!)\nDeprecations\nDeprecated functionality\nOther resources:\nPython developer's guide\nInformation on contributing to Python\nPython Packaging User Guide\nResources relating to Python packaging\nAudio/visual talks\nPodcasts, talks, and video presentations from the community\nPython Enhancement Proposals\nIndex of proposed improvements to Python\nStatic Typing with Python\nInformation and guides about Python type safety\nIndices, glossary, and search:\nGlobal module index\nAll modules and libraries\nGeneral index\nAll functions, classes, and terms\nGlossary\nTerms explained\nSearch page\nSearch this documentation\nComplete table of contents\nAll sections and subsections\nProject information:\nReporting issues\nContributing to docs\nDownload the documentation\nHistory and license of Python\nCopyright\nAbout the documentation\nLast updated on Nov 30, 2026 (13:02 UTC).Found a bug ?",
++              "title": "Python 3.15.2 documentation",
++              "type": "url_citation",
++              "url": "https://docs.python.org/3/?ref=jasonrbriggs.com"
++            },
++            {
++              "publish_time": "2026-07-27T09:17:00+08:00",
++              "site_name": "Python",
++              "summary": "Python 3.14.6 ドキュメント\nようこそ!Python 3.14.6 公式ドキュメントへ。\nドキュメント：\nWhat's new in Python 3.14?\nまたは Python 2.0 以降の全ての \"What's new\" ドキュメント\nチュートリアル\nここから始めましょう: Python構文と機能のツアー\nライブラリ リファレンス\n標準ライブラリとビルトイン\n言語リファレンス\n構文と言語要素\nPythonのセットアップと使い方\nPythonのインストール方法、configure方法、使い方\nPython HOWTO\nトピックのより深いマニュアル\nPython モジュールのインストール\nサードパーティモジュールと PyPI.org\n拡張と埋め込み\nC/C++ プログラマ向け\nPython の C API\nC API リファレンス\nFAQ\nよくある質問（解答つき！）\n非推奨\n非推奨となった機能\nOther resources:\nPython Packaging User Guide\nResources relating to Python packaging\nStatic Typing with Python\nInformation and guides about Python type safety\n索引、用語集、検索：\n全モジュール索引\n全てのモジュールとライブラリ\n総合索引\n全ての関数、クラス、用語\n用語集\n用語の説明\n検索\nこのドキュメントから検索する\n全体の目次\nAll sections and subsections\nプロジェクト情報：\n最終更新日: 7月 27, 2026 (09:17 UTC) バグを報告する",
++              "title": "3.14.6 Documentation",
++              "type": "url_citation",
++              "url": "https://docs.python.org/ja/3/"
++            }
++          ],
++          "text": "Here are the results for Python's official documentation:\n\n## Official Python Documentation\n\nThe official documentation is hosted at **docs.python.org**, maintained by the Python Software Foundation. The current release is **Python 3.15.2**, with documentation last updated in December 2026.\n\n### Main Documentation Sections\n- **What's New in Python** — Release notes and changelogs for all versions since 2.0\n- **Tutorial** — A beginner-friendly tour of Python's syntax and features\n- **Library Reference** — Standard library modules and built-in functions/classes\n- **Language Reference** — Syntax and language elements\n- **Python Setup and Usage** — Installation, configuration, and usage guides\n- **Python HOWTOs** — In-depth topic manuals\n- **Extending and Embedding / C API** — Resources for C/C++ programmers\n- **FAQs** — Frequently asked questions with answers\n\n### Related Official Resources\n- **Python Developer's Guide** — Information on contributing to Python\n- **Python Packaging User Guide** — Packaging and PyPI resources\n- **Python Enhancement Proposals (PEPs)** — Index of proposed improvements\n- **Static Typing with Python** — Guides on type safety\n\n### Documentation Versions Available\n- **Python 3.15.2** — Latest stable release (English)\n- **Python 3.14.6** — Previous stable release (also available in Japanese and other languages)\n\nYou can also download the documentation for offline use, search the full index, and browse the glossary of terms.\n\n## Sources\n1. [Python 3.15.2 documentation](https://docs.python.org/3/) — Official Python docs (docs.python.org)\n2. [Python 3.14.6 Documentation](https://docs.python.org/3.14/) — Official Python docs for the previous release (docs.python.org)",
++          "type": "output_text"
++        }
++      ],
++      "id": "msg_02179679275454500000000000000000000ffffac155cda248579",
++      "phase": "final_answer",
++      "role": "assistant",
++      "status": "completed",
++      "type": "message"
++    }
++  ],
++  "service_tier": "default",
++  "status": "completed",
++  "store": false,
++  "thinking": {
++    "type": "enabled"
++  },
++  "tools": [
++    {
++      "type": "web_search"
++    }
++  ]
++}

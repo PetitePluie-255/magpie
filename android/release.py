@@ -89,13 +89,16 @@ def manifest(args):
     base = f"https://github.com/{plan['repository']}/releases/download/{plan['releaseTag']}/"
     result = {"schemaVersion": 1, "packageName": "ai.magpie.android", "abi": "arm64-v8a", "minSdk": 26,
               "versionCode": plan["appVersionCode"], "versionName": plan["appVersionName"],
-              "coreVersion": plan["version"], "upstreamSha256": plan["sha256"],
+              "coreVersion": plan.get("builtCoreVersion", plan["version"]), "upstreamSha256": plan.get("officialSha256", plan["sha256"]),
               "sourceTree": plan["sourceTree"], "sourceRevision": os.environ["GITHUB_SHA"],
               "apkUrl": base + args.apk.name, "sha256": digest, "size": args.apk.stat().st_size}
+    if plan.get("coreSourceRevision"):
+        result.update(coreSourceRevision=plan["coreSourceRevision"], coreSha256=plan["sha256"])
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     args.output.with_name("SHA256SUMS").write_text(digest + "  " + args.apk.name + "\n")
     args.output.with_name("release-notes.md").write_text(
         f"Android ARM64 · Android 8.0+\n\nUpstream core: `{plan['version']}`\n\n"
+        + (f"Android source patch: structured search citations (`{plan['builtCoreVersion']}`).\n\n" if plan.get("builtCoreVersion") else "") +
         "Standalone community APK; no Root or Termux required. Agents are visible by default. "
         "APK updates come from this repository; core self-updates are disabled.\n\n"
         "DSH Go: add an OpenAI-compatible provider at `http://127.0.0.1:3425/v1`, "
