@@ -10,6 +10,7 @@ import sys
 import re
 import json
 import xml.etree.ElementTree as ET
+from fetch_bun import TARGET as BUN, verify_bun
 
 ROOT = Path(__file__).resolve().parent
 SDK = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
@@ -48,6 +49,7 @@ def run(*args):
 def main():
     if hashlib.sha256(CORE.read_bytes()).hexdigest() != CORE_SHA:
         raise SystemExit("Core SHA-256 differs from the official release lock.")
+    verify_bun()
     if BUILD.exists():
         shutil.rmtree(BUILD)
     for part in ["compiled", "generated", "classes", "dex"]:
@@ -67,6 +69,7 @@ def main():
     with zipfile.ZipFile(BUILD / "unsigned.apk", "a", compression=zipfile.ZIP_DEFLATED) as apk:
         apk.write(BUILD / "dex/classes.dex", "classes.dex")
         apk.write(CORE, "lib/arm64-v8a/libmagpie.so")
+        apk.write(BUN, "lib/arm64-v8a/libbun.so")
         for asset in sorted((src / "assets").rglob("*")):
             if asset.is_file(): apk.write(asset, "assets/" + str(asset.relative_to(src / "assets")))
     run(TOOLS / "zipalign", "-P", "16", "-f", "4", BUILD / "unsigned.apk", BUILD / "aligned.apk")

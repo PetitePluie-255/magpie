@@ -4,6 +4,12 @@ Magpie Mobile — Android ARM64 社区适配
 复用上游 Web 界面，从对应正式版本源码构建带搜索兼容补丁的安卓核心；核心进程、数据和网关在手机本地运行。
 App 没有内置账号或 API Key。
 
+插件运行时
+APK 内置经官方压缩包与可执行文件 SHA-256 校验的 Android ARM64 Bun。
+系统将它安装到原生库目录，核心通过 MAGPIE_BUN 使用；安装和运行普通 JS 插件无需 Root。
+旧版下载到缓存的 Bun 不再执行，Bun 本身随 APK 更新，插件包仍由核心独立安装和更新。
+依赖额外系统命令、原生扩展或桌面功能的插件仍需各自验证安卓兼容性。
+
 下载与更新
 从本 fork 的 Releases 获取 Magpie-Mobile-arm64.apk。
 首次需手动安装带 APK 更新入口的版本；旧的 0.1.0 预览版没有这个入口。
@@ -75,6 +81,7 @@ ANDROID_KEYSTORE_PASSWORD：签名文件密码
 需要 Python 3、Git、Go（版本以 go.mod 为准）、JDK 17、Android SDK build-tools 与 platform。
 python3 android/fetch_core.py
 python3 android/build_core.py --lock android/core.json
+python3 android/fetch_bun.py
 CORE_LOCK_PATH=android/.local/patched-core.json python3 android/build.py
 SDK 从 ANDROID_HOME 读取，默认使用 Mac 的 ~/Library/Android/sdk。
 自动选取已安装的最高 SDK/platform；ANDROID_BUILD_TOOLS、ANDROID_PLATFORM 可显式指定。
