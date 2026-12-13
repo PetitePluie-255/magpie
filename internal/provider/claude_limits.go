@@ -139,11 +139,13 @@ func NoteClaudeLimits(user string, ls []ClaudeLimit) {
 // rate_limit_event said the account is spending overage. nil means the event
 // did not say. A true reading adds Claude's "Extra usage" window until one of
 // the used-up windows it follows renews, or a later event says false.
-func NoteClaudeLimitsWithOverage(user string, ls []ClaudeLimit, usingOverage *bool) {
-	noteClaudeLimits(user, ls, usingOverage)
+// It says whether the event told a window it knows: one telling none, or
+// only overage, is no reading of the account's usage (#9148).
+func NoteClaudeLimitsWithOverage(user string, ls []ClaudeLimit, usingOverage *bool) bool {
+	return noteClaudeLimits(user, ls, usingOverage)
 }
 
-func noteClaudeLimits(user string, ls []ClaudeLimit, usingOverage *bool) {
+func noteClaudeLimits(user string, ls []ClaudeLimit, usingOverage *bool) bool {
 	var heard []QuotaWindow
 	said := map[string]claudeStatusTold{}
 	for _, l := range ls {
@@ -168,7 +170,7 @@ func noteClaudeLimits(user string, ls []ClaudeLimit, usingOverage *bool) {
 		}
 	}
 	if len(heard) == 0 && usingOverage == nil {
-		return
+		return false
 	}
 	key := strings.ToLower(user)
 	onDisk := keptClaudeWindows(key) // read before claudeUsage is held: lastQuotas has its own lock
@@ -210,6 +212,7 @@ func noteClaudeLimits(user string, ls []ClaudeLimit, usingOverage *bool) {
 	c.m[key] = e
 	c.Unlock()
 	StaleAllowance("claude", user)
+	return len(heard) > 0
 }
 
 // ClaudeUsingOverage says whether the latest allowance kept for user has it
@@ -226,7 +229,7 @@ func ClaudeUsingOverage(user string) bool {
 	if ok {
 		ws = e.windows(now)
 	} else {
-		ws = elapsed(keptClaudeWindows(key), now)
+		ws = elapsed(keptClaudeWindows(key), time.Time{}, now)
 	}
 	for _, w := range ws {
 		if w.Name == "Extra usage" && w.Used >= 100 {
@@ -283,6 +286,15 @@ func keptClaudeWindows(key string) []QuotaWindow {
 		}
 	}
 	return out
+}
+
+// ForgetClaudeLimitsForTest drops what Claude Code told of user's
+// allowance, for the gateway's tests: it is kept for the process, so one
+// test's answer on an account is still said on the next test's replies.
+func ForgetClaudeLimitsForTest(user string) {
+	claudeUsage.Lock()
+	delete(claudeUsage.m, strings.ToLower(user))
+	claudeUsage.Unlock()
 }
 
 // ClaudeAllowanceForTest is the allowance routing weighs for limits as

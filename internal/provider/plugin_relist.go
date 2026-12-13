@@ -126,6 +126,11 @@ func pluginListedIDs(ps []plugin.Provider) map[string]map[string]bool {
 		ids := make(map[string]bool, len(p.Models))
 		for _, m := range p.Models {
 			ids[m.ID] = true
+			// and an id the model was listed by before is still its
+			// (plugin_former.go): a pick of it isn't of a model gone
+			for _, id := range m.Former {
+				ids[id] = true
+			}
 		}
 		// picks are of the ids the user lists them by (SetModelID)
 		out[PluginID(p.ID)] = modelIDsOf(PluginID(p.ID)).ids(ids)
@@ -156,6 +161,9 @@ func dropGonePluginPicks(before, now []plugin.Provider) map[string][]string {
 	// by what is listed now: not listed now, or fell back, nothing is known
 	// gone; listed now and not before, a pick set aside may come back
 	for id, n := range is {
+		// what left the list, picked or not, for a request that names it
+		// to have the list read again (plugin_relist_missing.go)
+		noteLeftList(id, was[id], n)
 		dropped, err := dropGonePicks(id, was[id], n)
 		if err != nil {
 			log.Println(id + ": " + err.Error())

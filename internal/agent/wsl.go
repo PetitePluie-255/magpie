@@ -446,11 +446,20 @@ type wslKind struct {
 	// dir, under $HOME, and bin, on its PATH: either says it is there; ""
 	// for one that says nothing (a folder other tools keep too)
 	dir, bin string
-	in       func(place) *Agent // the agent at a place, as on this machine
-	restart  notice             // advice after a change, when mirrored; "" none
+	// file, under $HOME, is an executable that says it is there, a glob
+	// for its version's folder ("" none): one that isn't the distro's
+	// command, but another system's (the Antigravity app's language
+	// server, which the app on Windows puts there)
+	file    string
+	in      func(place) *Agent // the agent at a place, as on this machine
+	restart notice             // advice after a change, when mirrored; "" none
 	// restartAt, when set, is restart's choice at a place (kimi-cli or Kimi
 	// Code 2.x, told by the folder there)
 	restartAt func(place) notice
+	// installed, under $HOME, is where its installer puts bin, looked at
+	// before the distro's PATH: a command another tool has the name of,
+	// which may come first there ("" none)
+	installed string
 	// version: the probe asks the distro's own bin its version (--version),
 	// for an agent whose config depends on it
 	version bool
@@ -727,8 +736,13 @@ var wslKinds = []wslKind{
 				return withVia(group("Droid", own), "droid", magpieID+"/")
 			}
 		}},
-	// no bin: fx is also the JSON viewer's name
-	{id: "fx", name: "fx", dir: ".fx", in: fxIn,
+	// fx by its folder, or before its first start by a command that says a
+	// 0.x version: fx is also the JSON viewer's name (30 on). Its
+	// installer's ~/.local/bin/fx is asked before the one on PATH, as on
+	// this machine (fxVersion); the version says whether it takes each
+	// model's reasoning levels (#6636).
+	{id: "fx", name: "fx", dir: ".fx", bin: "fx", installed: ".local/bin/fx", in: fxIn, version: true,
+		accept:  func(d distro) bool { return d.Has["dir:.fx"] || strings.HasPrefix(d.Versions["fx"], "0.") },
 		restart: newNotice("{agent} in WSL {distro} reads its settings at start-up — restart open fx sessions to use this.")},
 	{id: "commandcode", name: "Command Code", dir: ".commandcode", bin: "command-code", in: commandCodeIn,
 		restart: newNotice("{agent} in WSL {distro} wants its own sign-in there (cmd login) even for models through magpie, and reads its settings at start-up — restart open Command Code sessions to use this.")},
@@ -856,6 +870,27 @@ var wslKinds = []wslKind{
 				return withVia(group("Antigravity CLI", own), "agy", magpieID+"/")
 			}
 		}},
+	// the Antigravity app in WSL mode (2.30 on): the app stays on
+	// Windows and runs its language server in the distro, which reads
+	// the gateway in the distro's ~/.gemini/config/config.json
+	// (antigravityIn). Found by that server, which the app installs at
+	// $HOME/.antigravity-server/bin/<version>/language_server (its
+	// dist/wsl.js, 2.35.1): ~/.gemini is agy's and Gemini CLI's too, and
+	// ~/.antigravity-server alone may be Antigravity IDE's remote server
+	{id: "antigravity", name: "Antigravity", file: ".antigravity-server/bin/*/language_server", in: antigravityIn,
+		restart: newNotice("{agent} in WSL {distro} reads its gateway as its language server starts there — restart Antigravity, still in WSL mode, to use magpie's models."),
+		asleep: func(key string) func(map[string]string) []Option {
+			if key != "effort" {
+				return nil
+			}
+			// the live one's asks the distro's files whether it is wired
+			return func(cur map[string]string) []Option {
+				if !prefixed(cur["model"]) {
+					return nil
+				}
+				return pickedEfforts("antigravity")
+			}
+		}},
 	// Block's goose, by its folder alone: a goose command may be pressly's
 	// database migration tool
 	{id: "goose", name: "Goose", dir: ".config/goose", in: func(at place) *Agent { return gooseIn(at, at.join(".config")) },
@@ -872,6 +907,13 @@ var wslKinds = []wslKind{
 	// there isn't read; its server reads the file again as it changes
 	{id: "penguin", name: "PenguinHarness", dir: ".penguin", bin: "penguin", in: penguinIn,
 		asleep: wslOwnAsleep("penguin", "model")},
+	// OpenClaw's ~/.openclaw in the distro (EKvan on Discord): its
+	// OPENCLAW_HOME, OPENCLAW_STATE_DIR, OPENCLAW_PROFILE and
+	// OPENCLAW_CONFIG_PATH there aren't read. Its gateway reads
+	// openclaw.json again as it changes, so nothing restarts; its live
+	// options read magpie's memory alone, so a stopped distro's are those.
+	{id: "openclaw", name: "OpenClaw", dir: ".openclaw", bin: "openclaw", in: openClawAt,
+		restart: newNotice("{agent} in WSL {distro} takes this up without a restart. A chat that already has a model keeps it: send /model default in that chat to move it onto this one.")},
 	{id: "reasonix", name: "Reasonix", bin: "reasonix", in: reasonixIn, version: true,
 		accept: func(d distro) bool {
 			v := d.Versions["reasonix"]
@@ -925,7 +967,7 @@ func (k wslKind) found(d distro) bool {
 	if k.accept != nil && !k.accept(d) {
 		return false
 	}
-	return k.dir != "" && d.Has["dir:"+k.dir] || k.bin != "" && d.Has["bin:"+k.bin]
+	return k.dir != "" && d.Has["dir:"+k.dir] || k.bin != "" && d.Has["bin:"+k.bin] || k.file != "" && d.Has["file:"+k.file]
 }
 
 // memo is the key a field of the agent is kept under in distro.Values:
@@ -1066,6 +1108,18 @@ func wslAgent(k wslKind, d distro) *Agent {
 			return at, to, refused
 		}
 	}
+	if answered := a.Answered; answered != nil {
+		a.Answered = func(since time.Time) (time.Time, string, string) {
+			if !d.live() {
+				return time.Time{}, "", ""
+			}
+			at, to, status := answered(since)
+			if sameHost(to, d.base()) {
+				to = gateway.URL() // the gateway, however WSL reaches it
+			}
+			return at, to, status
+		}
+	}
 	// the agent may be read after the distro stopped (it is made at most
 	// wslRunningAge before): what reads its files in the background asks
 	// again first, and a stopped one reads as last seen
@@ -1199,6 +1253,34 @@ func WSLOpen(a *Agent, path string) (string, error) {
 		return path, nil
 	}
 	return c.open(path)
+}
+
+// WSLBin is where the distro's probe found the command of a, an agent in
+// a WSL distro, as the distro spells it (/home/me/.nvm/…/bin/claude); ""
+// when it found none there or a isn't in WSL. A tool run for a in the
+// distro (billion-context's installer runs `claude mcp add`) is given its
+// folder on PATH, since a login shell's PATH may not reach a Node
+// manager's folder (wslbin).
+func WSLBin(a *Agent) string {
+	if a == nil || a.WSL == "" {
+		return ""
+	}
+	kind, _, _ := strings.Cut(a.ID, "@")
+	kind, _, _ = strings.Cut(kind, "#")
+	wsl.Lock()
+	defer wsl.Unlock()
+	d := wsl.seen[a.WSL]
+	if d == nil {
+		return ""
+	}
+	for _, k := range wslKinds {
+		if k.id == kind && k.bin != "" {
+			if p := d.Paths[k.bin]; strings.HasPrefix(p, "/") {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 // WSLLocal is linux, an absolute path as the distro of a spells it
@@ -1848,6 +1930,21 @@ func wslUp(distro string) bool {
 // at the user's asking, asks it first.
 func WSLRunning(distro string) bool { return wslLooks() && wslUp(distro) }
 
+// WSLRunsAsked is WSLRunning for what the user just asked of a distro (an
+// install, a switch): it waits for wsl.exe's answer however long a busy
+// Windows takes, up to wsl.exe's own timeout, rather than
+// wslRunningWait's, so a running distro isn't called stopped to the
+// user's face. Never on a request's path (#6167). It starts no distro.
+func WSLRunsAsked(distro string) bool {
+	if !wslLooks() {
+		return false
+	}
+	wslRunningWithin(-1)
+	wsl.Lock()
+	defer wsl.Unlock()
+	return wsl.running[distro]
+}
+
 // wslSave writes wsl.json if anything in it changed.
 func wslSave() {
 	wsl.Lock()
@@ -2071,12 +2168,19 @@ var wslProbeScript = sync.OnceValue(func() string {
 			s += `[ -d "$HOME/` + k.dir + `" ] && echo dir:` + k.dir + `; `
 		}
 		if k.bin != "" {
-			s += `p=$(wslcmd ` + k.bin + `) && echo "bin:` + k.bin + ` $p"`
+			look := `wslcmd ` + k.bin
+			if k.installed != "" {
+				look = `{ [ -f "$HOME/` + k.installed + `" ] && [ -x "$HOME/` + k.installed + `" ] && echo "$HOME/` + k.installed + `"; } || ` + look
+			}
+			s += `p=$(` + look + `) && echo "bin:` + k.bin + ` $p"`
 			if k.version {
 				// not one on Windows' drives (WSL's /mnt/c), which isn't the distro's
 				s += ` && case "$p" in /mnt/*) ;; *) echo "ver:` + k.id + ` $(PATH="${p%/*}:$PATH" timeout 10 "$p" --version </dev/null 2>&1 | head -n1)";; esac`
 			}
 			s += `; `
+		}
+		if k.file != "" {
+			s += `for f in "$HOME"/` + k.file + `; do [ -f "$f" ] && [ -x "$f" ] && { echo "file:` + k.file + `"; break; }; done; `
 		}
 	}
 	s += `[ -d "$HOME/` + wslCopilotDir + `" ] && echo dir:` + wslCopilotDir + `; `
@@ -2146,7 +2250,7 @@ func parseProbe(name, out string) *distro {
 		switch k, v, _ := strings.Cut(l, ":"); k {
 		case "home":
 			d.Home = strings.TrimRight(v, "/")
-		case "dir":
+		case "dir", "file":
 			d.Has[l] = true
 		case "ver":
 			id, said, _ := strings.Cut(v, " ")

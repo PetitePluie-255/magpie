@@ -96,18 +96,26 @@ function byMaker(models, kept, labelled) {
 const newestFirst = (models) => models.sort(released);
 
 // modelOrder: models in the order drawn, and put(chip, model), which
-// appends a chip to chips under its maker's label
+// appends a chip to chips under its maker's label. A Remote magpie's
+// routing groups (m.route, as its list said) go first, under Routing
+// groups, as its list has them: a group has no maker, and one named like
+// a model went under that model's maker (maohy915 on X). Then those a
+// server on that computer runs (m.local: its Ollama's), under the
+// server's name (m.by), newest first, as the agents' lists draw them.
 window.modelOrder = function (models, chips) {
-  const many = new Set(models.map(makerOf)).size > 1;
-  const list = byMaker(models, false, many);
+  const key = (m) => (m.route ? "\0" : m.local ? "\x01" + m.by : makerOf(m));
+  const many = new Set(models.map(key)).size > 1;
+  const run = models.filter((m) => m.local && !m.route).sort((a, b) => (a.by > b.by) - (a.by < b.by) || released(a, b));
+  const list = [...models.filter((m) => m.route), ...run, ...byMaker(models.filter((m) => !m.route && !m.local), false, many)];
   let last;
   return {
     list,
     put(c, m) {
       // The compact badge marks large windows; every known window has a tip
-      if (m.context > 0) c.title = [c.title, t("holds {n} tokens", { n: m.context.toLocaleString(intlLang()) })].filter(Boolean).join("\n");
-      const k = makerOf(m);
-      if (many && k !== last) chips.append(el("div", "mmaker", k ? t(MAKERS[k]) : t("Other")));
+      // (the whole window, and the prompt's share when smaller: plugins#2380)
+      if (m.context > 0) c.title = [c.title, windowWords(m.whole || m.context, m.context)].filter(Boolean).join("\n");
+      const k = key(m);
+      if (many && k !== last) chips.append(el("div", "mmaker", k === "\0" ? t(ROUTING_GROUPS) : k[0] === "\x01" ? k.slice(1) : k ? t(MAKERS[k]) : t("Other")));
       last = k;
       chips.append(c);
     },
@@ -164,18 +172,42 @@ window.orderJoin = function (shown, rest) {
 
 // an order the user dragged stays theirs, in every group. By maker, a
 // server of the user's own (Ollama, another magpie: m.server) keeps its
-// models under its name, after the routing groups (maohy915 on X)
+// models under its name, after the routing groups (maohy915 on X). A
+// Remote magpie's routing groups (m.route) are a group of their own in
+// both views, named Routing groups · its name, right after the user's own
+// routing groups: with the groups, as asked, and named, as they are that
+// magpie's groups, its members and rules there, not editable here, and
+// two magpies' groups can share a name (maohy915 on X: 我添加远程
+// magpie，路由组是混在各模型厂家里的). A group's routes marks it either way.
+//
+// A Remote magpie's models a server on that computer runs (m.runBy: its
+// Ollama's) are a group of their own too, in both views, named the
+// server · the Remote's name, as its routing groups are, with the
+// server's logo: right after the user's own local servers' groups (the
+// last placed of them), else right after that Remote's (maohy915 on X:
+// 远程magpie中Ollama的还没有单独列出).
 window.agentGroups = function (models, maker, ordered) {
   const groups = [];
-  const own = (m) => m.group === ROUTING_GROUPS || m.server;
+  const routes = (m) => m.group === ROUTING_GROUPS || m.route;
+  const own = (m) => routes(m) || m.server;
   for (const m of models) {
     if (maker && !own(m)) continue;
-    let g = groups.find((x) => x.name === m.group);
-    if (!g) groups.push(g = { name: m.group, icon: m.icon, models: [] });
+    const far = !m.route && m.local && m.runBy;
+    const name = m.route ? t(ROUTING_GROUPS) + " · " + m.group : far ? m.runBy + " · " + m.group : m.group;
+    let g = groups.find((x) => x.name === name);
+    if (!g) groups.push(g = { name, icon: far ? m.runIcon : m.icon, routes: routes(m), local: !!m.local, far: far ? m.group : "", models: [] });
     g.models.push(m);
   }
-  groups.sort((x, y) => (y.name === ROUTING_GROUPS) - (x.name === ROUTING_GROUPS));
-  if (!ordered) for (const g of groups) if (g.name !== ROUTING_GROUPS) newestFirst(g.models);
+  const rank = (g) => (g.name === ROUTING_GROUPS ? 0 : g.routes ? 1 : 2);
+  groups.sort((x, y) => rank(x) - rank(y));
+  const mine = groups.some((g) => g.local && !g.far), put = new Set();
+  for (const g of groups.filter((x) => x.far)) {
+    groups.splice(groups.indexOf(g), 1);
+    const at = groups.findLastIndex((x) => (mine ? x.local && (!x.far || put.has(x)) : x.name === g.far || (x.far === g.far && put.has(x))));
+    groups.splice(at < 0 ? groups.length : at + 1, 0, g);
+    put.add(g);
+  }
+  if (!ordered) for (const g of groups) if (!g.routes) newestFirst(g.models);
   if (maker) groups.push(...makerGroups(models.filter((m) => !own(m)), ordered));
   return groups;
 };
@@ -244,7 +276,7 @@ window.modelProxyTag = function (c, p, id) {
 
 // mediaChips: a provider editor's image or video models (drawIds,
 // filmIds), each ticked to be offered, a click unticking it into
-// draft[key] (hiddenDrawers, hiddenVideomakers). Here rather than in the
+// draft[key] (hiddenDrawers, hiddenVideomakers, hiddenApiModels). Here rather than in the
 // core: the editor waits for this file (advMod), as for its models' order.
 window.mediaChips = function (cls, ids, key, p, names) {
   const chips = el("div", cls);
@@ -293,3 +325,29 @@ window.mediaChips = function (cls, ids, key, p, names) {
   box.append(bulk, chips);
   return box;
 };
+
+// mediaHidden: what an editor's Save sends of the models unticked in
+// mediaChips, each kind as the draft holds it. Here, with mediaChips,
+// rather than spelled out in each of the core's two save bodies
+window.mediaHidden = (d) => ({ hiddenDrawers: d.hiddenDrawers, hiddenVideomakers: d.hiddenVideomakers, hiddenApiModels: d.hiddenApiModels });
+
+// the status said once a kind is staged (kindAct)
+const KIND_SAVED = { image: "{model} draws images once saved", video: "{model} makes videos once saved", speech: "{model} speaks once saved", transcription: "{model} transcribes once saved" };
+
+// kindAct: the right-click menu's Makes… for p's model id, staged in
+// draft.modelPrefs; redraw shows what was staged
+function kindAct(c, p, id, redraw) {
+  const k = modelKindNow(p, id);
+  return { name: k ? t("Makes: {kind}…", { kind: t(KIND_NAMES[k]) }) : t("Makes: Auto…"), icon: "M2.5 4h11v8h-11zM6.5 6.25v3.5L9.5 8z", tip: t("Say what this model makes, when the provider's model list doesn't"), run: () => openProtoMenu(c, [{ v: "", name: "Auto", note: "As its vendor's model list and its name say" },
+    { v: "image", name: "Image model", note: "Draws at the provider's images API (/images/generations), listed under Image generation" },
+    { v: "video", name: "Video model", note: "Makes videos at the provider's videos API (POST /videos, then GET /videos/<id>)" },
+    { v: "speech", name: "Speech model", note: "Speaks at the provider's /audio/speech API, listed under Text to speech" },
+    { v: "transcription", name: "Transcription model", note: "Transcribes at the provider's /audio/transcriptions API, listed under Speech to text" }], k, (v) => {
+    if (v == k) return;
+    const P = draft.modelPrefs ||= {}, x = P[id] ||= {};
+    if (v == savedModelKind(p, id)) delete x.kind; else x.kind = v;
+    if (!Object.keys(x).length) delete P[id];
+    redraw();
+    status(t(KIND_SAVED[v] || "{model} makes what its vendor's list says once saved", { model: id }), "ok");
+  }, "What this model makes", "model-kind-menu") };
+}

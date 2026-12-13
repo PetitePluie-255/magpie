@@ -45,18 +45,16 @@ function signInMovesLine(p, agent) {
 // autoSwitchBox is Switch {agent}'s account automatically for a's accounts
 // ls on provider p, kept the account the agent stays signed in to while it
 // is off: the switch, the line on how the sign-in moves, or the account to
-// stay on. Under Only switch its sign-in, Codex's switch turns its
-// automatic switching on and off instead (#8542).
+// stay on. Under Only switch its sign-in, the switch turns its automatic
+// switching on and off instead: Codex's (#8542), and Claude Code's, which
+// was held on there, so a user who wanted one account used up first was
+// moved to the next anyway (xiaoyumuxi on Discord).
 window.autoSwitchBox = function (a, p, ls, kept) {
-  const autoOnly = a.agent === "codex" && p.switchOnly;
-  const box = el("div", "auto-switch"), on = autoOnly ? p.autoSwitch !== false : !!p.switchOnly || !p.keepLogin;
+  const autoOnly = !!p.switchOnly;
+  const box = el("div", "auto-switch"), on = autoOnly ? p.autoSwitch !== false : !p.keepLogin;
   const head = el("label", "as-head");
   const name = el("span", "as-name", t("Switch {agent}'s account automatically", { agent: a.agentName }));
   const sw = libSwitch("use-credits", on, name.textContent);
-  if (p.switchOnly && !autoOnly) {
-    sw.disabled = true;
-    sw.title = t("Always on while magpie only switches {agent}'s sign-in", { agent: a.agentName });
-  }
   head.append(name, sw);
   box.append(head);
   let keepAs = kept;
@@ -64,7 +62,7 @@ window.autoSwitchBox = function (a, p, ls, kept) {
     const body = { id: p.id, keepLogin };
     if (keepLogin && keepAs) body.keepLoginAs = keepAs;
     accountAction("provider/keeplogin", body, !keepLogin ? t("magpie moves {agent} to an account with room again", { agent: a.agentName })
-      : keepAs ? t("{agent} stays signed in to {user}", { agent: a.agentName, user: keepAs }) : t("{agent} stays signed in to the first account", { agent: a.agentName }));
+      : keepAs ? t("{agent} stays signed in to {user}", { agent: a.agentName, user: shownText(p, keepAs) }) : t("{agent} stays signed in to the first account", { agent: a.agentName }));
   };
   sw.onclick = () => {
     sw.disabled = true;
@@ -76,13 +74,13 @@ window.autoSwitchBox = function (a, p, ls, kept) {
     if (say) box.append(el("div", "sign-in-moves", say));
   } else if (!autoOnly) {
     const opts = [{ v: "", name: t("the first account"), note: "", literalName: true }];
-    for (const l of ls) if (!l.lapsed && !l.accessOnly) opts.push({ v: l.user, name: l.user, note: "", literalName: true });
+    for (const l of ls) if (!l.lapsed && !l.accessOnly) opts.push({ v: l.user, name: shownText(p, l.user), note: "", literalName: true });
     const as = el("button", "sess-pick keep-as" + (keepAs ? " set" : ""));
     as.type = "button";
     as.title = t("The account {agent} stays signed in to", { agent: a.agentName });
     as.dataset.value = keepAs;
     menuOf(as);
-    as.append(el("span", "", keepAs || t("the first account")), svg(CHEV, 11, 1.6));
+    as.append(el("span", "", keepAs ? shownText(p, keepAs) : t("the first account")), svg(CHEV, 11, 1.6));
     as.onclick = (e) => {
       e.stopPropagation();
       if (as.classList.contains("open")) return closeProtoMenu();
@@ -91,7 +89,7 @@ window.autoSwitchBox = function (a, p, ls, kept) {
         keepAs = v;
         as.dataset.value = v;
         as.classList.toggle("set", !!v);
-        as.firstChild.textContent = v || t("the first account");
+        as.firstChild.textContent = v ? shownText(p, v) : t("the first account");
         post(true);
       }, "Account to stay signed in to", "sess-menu");
     };

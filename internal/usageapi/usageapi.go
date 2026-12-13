@@ -23,18 +23,23 @@ import (
 // Client is an agent as the usage JSON names it.
 type Client struct{ ID, Name, Icon string }
 
-// Clients are the agents magpie knows, for their names and logos: set by
-// the GUI (internal/agent imports the gateway, which imports this). Unset,
-// an agent is named by its id.
+// Clients are the agents magpie knows, for their names and logos, then
+// the clients the user named (settings.ClientLooks): set by the GUI
+// (internal/agent imports the gateway, which imports this). Unset, an
+// agent is named by its id.
 var Clients func() []Client
 
+// clients are Clients by id. The first of an id is kept, so a name the
+// user gave never stands over an agent magpie knows.
 func clients() map[string]*Named {
 	out := map[string]*Named{}
 	if Clients == nil {
 		return out
 	}
 	for _, c := range Clients() {
-		out[c.ID] = &Named{ID: c.ID, Name: c.Name, Icon: c.Icon}
+		if out[c.ID] == nil {
+			out[c.ID] = &Named{ID: c.ID, Name: c.Name, Icon: c.Icon}
+		}
 	}
 	return out
 }
@@ -58,6 +63,10 @@ type Group struct {
 	// row's price and clear act on the router's calls, which is what they
 	// were made under
 	Asked string `json:"asked,omitempty"`
+	// Named says an account's Name is the one the user gave it
+	// (provider.AccountNameOf), not the vendor's: the page shows the
+	// vendor's beside it (quentin_hsu on X).
+	Named bool `json:"named,omitempty"`
 }
 
 type Usage struct {
@@ -136,7 +145,8 @@ func stateOf(s usage.Summary) Usage {
 			}
 		}
 		if g.Host != "" {
-			ug.Sub += " · " + g.Host
+			// an account by the name the user gave it; a host as it is
+			ug.Sub += " · " + provider.AccountShownOf(g.Provider, g.Host)
 		}
 		out.Models = append(out.Models, ug)
 	}
@@ -148,6 +158,7 @@ func stateOf(s usage.Summary) Usage {
 	for _, g := range s.Accounts {
 		p := which(g.Provider)
 		ug := Group{Group: g, Name: provider.AccountShownOf(g.Provider, g.Account), Sub: p.Name, Icon: p.Icon}
+		ug.Named = provider.AccountNameOf(g.Provider, g.Account) != ""
 		out.Accounts = append(out.Accounts, ug)
 	}
 	out.CallerKeys = callerGroups(s)
@@ -597,12 +608,24 @@ func ledgerOf(p usage.Period, f usage.Filter, offset int, l usage.RequestPage) L
 	}
 	out.Speeds = []ModelSpeed{}
 	out.SpeedMin = usage.MinRankTokens
+	// a router's pick after the router, as the Models list names it:
+	// "auto → GLM 5.3"
+	picked := func(s usage.ModelSpeed, name string) string {
+		if s.Asked == "" {
+			return name
+		}
+		asked := s.Asked
+		if pub != nil {
+			asked = pub(asked)
+		}
+		return asked + " → " + name
+	}
 	for _, s := range l.Speeds {
 		name := s.Model
 		if pub != nil {
 			name = pub(name)
 		}
-		name = cmp.Or(models.any[s.Model], name)
+		name = picked(s, cmp.Or(models.any[s.Model], name))
 		out.Speeds = append(out.Speeds, ModelSpeed{ModelSpeed: s, Name: name})
 	}
 	out.ProviderSpeeds = []ProviderSpeed{}
@@ -611,7 +634,7 @@ func ledgerOf(p usage.Period, f usage.Filter, offset int, l usage.RequestPage) L
 		if pub != nil {
 			name = pub(name)
 		}
-		name = cmp.Or(models.of(s.Provider, s.Model), name)
+		name = picked(s.ModelSpeed, cmp.Or(models.of(s.Provider, s.Model), name))
 		a := which(s.Provider)
 		out.ProviderSpeeds = append(out.ProviderSpeeds, ProviderSpeed{ProviderSpeed: s, Name: name, ProviderName: a.Name, Icon: a.Icon})
 	}

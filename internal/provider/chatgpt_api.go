@@ -707,6 +707,10 @@ func parseSIWCModels(b []byte) (out []catalog.Model, hidden []string) {
 		if m.Input != nil {
 			yes := slices.Contains(m.Input, "image")
 			mm.ImageInput, mm.Images = &yes, yes
+			// every kind it lists, audio too, not image alone: a model
+			// Codex sends a sound to (gpt-6.3-astra) is listed as one
+			// that takes it, and the gateway sends it one (takesAudio)
+			mm.InputModalities = catalog.Kinds(m.Input)
 		}
 		for _, l := range m.Levels {
 			mm.Efforts = append(mm.Efforts, l.Effort)
@@ -888,7 +892,7 @@ func siwcProvider(l Login) Provider {
 		}
 		return nil
 	}
-	a.body = siwcBody
+	a.body, a.uncapped = siwcBody, true
 	// the GPT models' efforts and windows, for those its list leaves out
 	a.models = catalog.Codex
 	a.fetch = func(ctx context.Context) ([]catalog.Model, error) {

@@ -110,7 +110,17 @@ func Preview(ctx context.Context) (Plan, error) {
 // saved one's, as Configure takes it.
 func PreviewWith(ctx context.Context, c Config) (Plan, error) {
 	var p Plan
-	err := locked(func() error {
+	c, err := c.fromContainer()
+	if err != nil {
+		return p, err
+	}
+	if c.Azure() {
+		c.Password = azureToken(c.Password)
+	}
+	if c, err = c.fromGoogleSignIn(false); err != nil {
+		return p, err
+	}
+	err = locked(func() error {
 		if old, ok := Load(); ok {
 			if c.Password == "" && c.URL == old.URL && c.User == old.User && c.Endpoint == old.Endpoint {
 				c.Password = old.Password
@@ -466,7 +476,7 @@ func UndoSync(force bool) ([]string, error) {
 				if _, err := bringAgents(kept.Agents, ownNow); err != nil {
 					return fmt.Errorf("bringing back the %s: %w", p, err)
 				}
-			} else if err := bring(kept, p, ownNow); err != nil {
+			} else if err := bringBack(kept, p, ownNow); err != nil {
 				return fmt.Errorf("bringing back the %s: %w", p, err)
 			}
 			back = append(back, p)

@@ -154,6 +154,13 @@ type Model struct {
 	// A client's request on one of them is relayed there as it was sent,
 	// not translated to the model's own API (gaubeebangeel on X).
 	Also []string `json:"also,omitempty"`
+	// Former are the ids the plugin listed this model by before (m.former):
+	// a model it lists once with its efforts as variants where it listed
+	// one model for each effort (agy-tui's claude-opus-5-5 for its -low and
+	// -high, baranwang on X). A pick, a routing group's member, an agent's
+	// setting or a key's list naming one is this model's, and a request
+	// for one still reaches the plugin's fetch under that id.
+	Former []string `json:"former,omitempty"`
 }
 
 // Provider is a provider a plugin signs in to.
@@ -163,6 +170,7 @@ type Provider struct {
 	Name    string   `json:"name"`
 	NPM     string   `json:"npm"`
 	API     string   `json:"api"`
+	Website string   `json:"website,omitempty"`
 	Methods []Method `json:"methods"`
 	// Icon is the picture the plugin gives the provider, as it said it:
 	// an https URL or a data:image URI (internal/provider keeps it)
@@ -191,6 +199,12 @@ type Provider struct {
 	// and the loser is signed out for good, so its sign-ins are never
 	// carried by a backup or a sync (provider.CollectSignIns, #5583).
 	Rotating bool `json:"rotating,omitempty"`
+	// UsageCmdOnly is the auth hook declaring that its usage hook takes
+	// usageCmdOnly (auth.usageCmdOnly): agy-cli then checks the agy it
+	// runs itself and reads with `agy usage` alone, or answers NotRead
+	// with no command run (AccountUsageCmdOnly, #9577). A declaration, not
+	// a version, so no agy-cli that doesn't know the option is sent it.
+	UsageCmdOnly bool `json:"usageCmdOnly,omitempty"`
 	// Options are the switches the plugin declares for the provider
 	// (auth.options, #2038), as the host checked them
 	Options []Option `json:"options,omitempty"`
@@ -200,9 +214,9 @@ type Provider struct {
 	// through the plugin's fetch (#1514).
 	Decide bool `json:"decide,omitempty"`
 	// Searches says the provider's upstream answers a web search tool
-	// offered on its Anthropic or Responses API by itself, as a custom
-	// provider's Searches does (#825): its config hook set searches on it
-	// (#2027), for a plugin in front of Claude's or Codex's API.
+	// offered on its API (Anthropic's, Responses', or a chat-only plugin's
+	// chat completions) by itself, as a custom provider's Searches does
+	// (#825): its config hook set searches on it (#2027).
 	Searches bool `json:"searches,omitempty"`
 	// DeferredTools says the provider's upstream takes Claude Code's
 	// deferred tools on its Anthropic API as Anthropic's does: a tool
@@ -210,11 +224,18 @@ type Provider struct {
 	// tool_addition blocks. Its config hook set deferredTools on it. A
 	// plugin that doesn't say so is sent them declared (#7350): a plugin
 	// that writes the tools into its vendor's prompt reads none of them.
-	DeferredTools bool    `json:"deferredTools,omitempty"`
-	SignedIn      bool    `json:"signedIn"`
-	AuthType      string  `json:"authType"`
-	AccountID     string  `json:"accountId"`
-	Models        []Model `json:"models"`
+	DeferredTools bool `json:"deferredTools,omitempty"`
+	// Passthrough says the provider's upstream wants the agent's request
+	// as the agent sent it: its config hook set passthrough on it. A
+	// request relayed in the agent's own API reaches the plugin's fetch
+	// with the agent's bytes (the model alone named as the plugin knows
+	// it), its path's query and its headers, none of magpie's changes;
+	// the reply goes back as it came (gateway/plugin_as_sent.go).
+	Passthrough bool    `json:"passthrough,omitempty"`
+	SignedIn    bool    `json:"signedIn"`
+	AuthType    string  `json:"authType"`
+	AccountID   string  `json:"accountId"`
+	Models      []Model `json:"models"`
 	// ListKept says Models are the last good list, kept because this
 	// answer fell back (keepListed). The relist loop asks soon once, then
 	// leaves a plugin that keeps falling back on its normal interval.
@@ -596,7 +617,10 @@ func Providers(ctx context.Context) ([]Provider, error) { return ProvidersAsking
 // ProvidersAsking is Providers asking the providers in ids too, though
 // they act only when asked: the user's Fetch models or Refresh of one. On
 // a ctx of the user's refresh (UserRefresh), the models hooks of the
-// providers in ids are told refresh: true.
+// providers in ids are told refresh: true, and are asked though switched
+// off in magpie (ListingOff): the user's own Fetch models of one kept the
+// list it told last, an account signed out since included, and said "0
+// models · same as last time" (plugins#2199).
 func ProvidersAsking(ctx context.Context, ids ...string) ([]Provider, error) {
 	provMu.Lock()
 	epoch, scope := provEpoch, listScope{}
@@ -605,6 +629,17 @@ func ProvidersAsking(ctx context.Context, ids ...string) ([]Provider, error) {
 	args := listingArgs(scope)
 	if userRefresh(ctx) && len(ids) > 0 {
 		args["refresh"] = slices.Compact(slices.Sorted(slices.Values(ids)))
+		if typed := typedOptionsOf(ctx, ids); len(typed) > 0 {
+			args["typed"] = typed
+		}
+		if off, _ := args["off"].([]string); len(off) > 0 {
+			off = slices.DeleteFunc(slices.Clone(off), func(id string) bool { return slices.Contains(ids, id) })
+			if len(off) > 0 {
+				args["off"] = off
+			} else {
+				delete(args, "off")
+			}
+		}
 	}
 	var ps []Provider
 	if err := Call(ctx, "providers", args, &ps); err != nil {
@@ -632,6 +667,44 @@ type refreshKey struct{}
 // traffic Google bans for would be back.
 func UserRefresh(ctx context.Context) context.Context {
 	return context.WithValue(ctx, refreshKey{}, true)
+}
+
+// typedKey marks a context with the option values the editor's form
+// holds before a Save (WithTypedOptions).
+type typedKey struct{}
+
+// WithTypedOptions is ctx carrying the option values (auth.options) the
+// provider editor's form holds for the plugin provider id (OpenCode's id,
+// as settings' PluginOptions keys it) before a Save. The user's Fetch
+// models of that provider (ProvidersAsking on a UserRefresh) has its
+// models hooks read them in place of the saved ones, so the list follows
+// the switch as the form has it (withtee on X: "Free models only" turned
+// off in the form and fetched still listed the free models alone). They
+// are saved nowhere; every other provider, request and listing reads the
+// saved values.
+func WithTypedOptions(ctx context.Context, id string, opts map[string]bool) context.Context {
+	if id == "" || len(opts) == 0 {
+		return ctx
+	}
+	all := map[string]map[string]bool{}
+	if was, ok := ctx.Value(typedKey{}).(map[string]map[string]bool); ok {
+		maps.Copy(all, was)
+	}
+	all[id] = maps.Clone(opts)
+	return context.WithValue(ctx, typedKey{}, all)
+}
+
+// typedOptionsOf are ctx's typed option values (WithTypedOptions) of the
+// providers in ids.
+func typedOptionsOf(ctx context.Context, ids []string) map[string]map[string]bool {
+	all, _ := ctx.Value(typedKey{}).(map[string]map[string]bool)
+	out := map[string]map[string]bool{}
+	for _, id := range ids {
+		if o := all[id]; len(o) > 0 {
+			out[id] = o
+		}
+	}
+	return out
 }
 
 // userRefresh is whether ctx is the user's own refresh (UserRefresh).
@@ -1159,6 +1232,10 @@ func Answered() bool {
 // folder as it went, or in the next test's, while that one signed in
 // (#2449).
 func Settle() {
+	// no change to the plugins waits to start a host (staleLater), and
+	// the next test's path plugins are looked at whole until loaded
+	staleStop()
+	forgetFiles()
 	provMu.Lock()
 	provSettling = true
 	// a listing waiting its turn (relistWait) is not waited for
@@ -1525,12 +1602,30 @@ const NewAccount = "new"
 // A plugin that can't start one says why ({ type: "failed", error }), and
 // that is the error (plugins#658).
 func Authorize(ctx context.Context, provider string, method int, inputs map[string]string, account string) (Authorization, error) {
+	return authorize(ctx, provider, method, inputs, account, "")
+}
+
+// AuthorizeAgain is Authorize for a new account, started for the account
+// again (its key) from that account's row: the sign-in is kept there when
+// it is that account (the same name, or what the plugin's auth.same says),
+// and goes beside it, or to the account it is, when it isn't. A WorkBuddy
+// account its vendor now named another way was added again under the new
+// name, its own row still saying to sign in again (Yanzhongixuy on X).
+func AuthorizeAgain(ctx context.Context, provider string, method int, inputs map[string]string, again string) (Authorization, error) {
+	return authorize(ctx, provider, method, inputs, NewAccount, again)
+}
+
+func authorize(ctx context.Context, provider string, method int, inputs map[string]string, account, again string) (Authorization, error) {
 	var r struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 		Authorization
 	}
-	if err := Call(ctx, "authorize", map[string]any{"provider": provider, "method": method, "inputs": inputs, "account": account, "proxy": proxyOf(ctx)}, &r); err != nil {
+	args := map[string]any{"provider": provider, "method": method, "inputs": inputs, "account": account, "proxy": proxyOf(ctx)}
+	if again != "" {
+		args["again"] = again
+	}
+	if err := Call(ctx, "authorize", args, &r); err != nil {
 		return Authorization{}, err
 	}
 	if !r.OK {
@@ -1578,12 +1673,26 @@ func Finish(ctx context.Context, session, code string) (Saved, error) {
 // APIKey signs in to account (a key, or NewAccount) with a key, as an
 // "api" method does, through the proxy ctx names.
 func APIKey(ctx context.Context, provider string, method int, inputs map[string]string, key, account string) (Saved, error) {
+	return apiKey(ctx, provider, method, inputs, key, account, "")
+}
+
+// APIKeyAgain is APIKey for a new account, started for the account again
+// (its key), as AuthorizeAgain.
+func APIKeyAgain(ctx context.Context, provider string, method int, inputs map[string]string, key, again string) (Saved, error) {
+	return apiKey(ctx, provider, method, inputs, key, NewAccount, again)
+}
+
+func apiKey(ctx context.Context, provider string, method int, inputs map[string]string, key, account, again string) (Saved, error) {
 	var r struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 		Saved
 	}
-	if err := Call(ctx, "apiKey", map[string]any{"provider": provider, "method": method, "inputs": inputs, "key": key, "account": account, "proxy": proxyOf(ctx)}, &r); err != nil {
+	args := map[string]any{"provider": provider, "method": method, "inputs": inputs, "key": key, "account": account, "proxy": proxyOf(ctx)}
+	if again != "" {
+		args["again"] = again
+	}
+	if err := Call(ctx, "apiKey", args, &r); err != nil {
 		return Saved{}, err
 	}
 	if !r.OK {
@@ -1846,23 +1955,32 @@ type Usage struct {
 	// runs on the user's click (AccountAction); none when it has no
 	// auth.action
 	Actions []UsageAction `json:"actions,omitempty"`
+	// NotRead says the plugin made no usage request (agy-cli's usageCmdOnly
+	// when the agy it runs has no `agy usage`, or the app's gateway is on),
+	// rather than a read that failed or an empty quota.
+	NotRead bool `json:"notRead,omitempty"`
 }
 
 // UsageAction is a button a plugin's usage card shows: ID is what the
 // plugin is asked to run, Label what the button says, and Confirm, when
-// set, the question the user answers before it runs.
+// set, the question the user answers before it runs. Labels and Confirms
+// are the same words in the window's other languages, by language code.
 type UsageAction struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	Confirm string `json:"confirm,omitempty"`
+	ID       string            `json:"id"`
+	Label    string            `json:"label"`
+	Confirm  string            `json:"confirm,omitempty"`
+	Labels   map[string]string `json:"labels,omitempty"`
+	Confirms map[string]string `json:"confirms,omitempty"`
 }
 
 // ActionResult is what came of a card action: Message is the plugin's
-// word on it, URL an https page to open in the browser after the click
-// (the vendor's own, for what magpie doesn't do).
+// word on it (Messages the same in other languages), URL an https page
+// to open in the browser after the click (the vendor's own, for what
+// magpie doesn't do).
 type ActionResult struct {
-	Message string `json:"message"`
-	URL     string `json:"url"`
+	Message  string            `json:"message"`
+	Messages map[string]string `json:"messages,omitempty"`
+	URL      string            `json:"url"`
 }
 
 // AccountAction runs the card action id for provider's account, as the
@@ -1920,9 +2038,22 @@ type UsageWindow struct {
 	// window's (a Kiro trial's). Sent with Aside, which a magpie that
 	// doesn't know it goes by (provider.QuotaWindow.Credits).
 	Credits bool `json:"credits"`
+	// Free: what is left in the window was given for nothing (a daily
+	// check-in's credits, a monthly free grant), whatever the account's
+	// plan. A group that spends free quota first counts an account with
+	// any of it left as free (provider.QuotaWindow.Free).
+	Free bool `json:"free"`
 	// Balance is how much is left in Unit, a prepaid wallet's reading,
 	// with no share to tell (#3950); nil when the plugin didn't say.
 	Balance *float64 `json:"balance"`
+	// BalanceText is what a window with a Balance says in place of
+	// magpie's "6,291 积分 left": the plugin's own words for the figure,
+	// which still goes for routing (#9532). Ignored with no Balance.
+	BalanceText string `json:"balanceText"`
+	// Marker is a share used, 0 to 100, the meter draws a line at: a
+	// position the vendor names on the window's allowance (#9314). Nil
+	// draws none.
+	Marker *float64 `json:"marker"`
 }
 
 // Checkin is what came of an account's daily check-in, as the plugin's
@@ -1977,7 +2108,7 @@ func AccountCalls(ctx context.Context, provider, account string, since time.Time
 
 // AccountUsage asks the plugin for account's usage of provider.
 func AccountUsage(ctx context.Context, provider, account string) (Usage, error) {
-	return accountUsage(ctx, provider, account, false, false)
+	return accountUsage(ctx, provider, account, false, false, false)
 }
 
 // AccountUsagePrintOnly is AccountUsage with printOnly in the hook's
@@ -1985,7 +2116,18 @@ func AccountUsage(ctx context.Context, provider, account string) (Usage, error) 
 // or agy's TUI (plugins#1824). magpie asks so for the one reading of agy's
 // usage the user asks for; a plugin that doesn't know it reads as usual.
 func AccountUsagePrintOnly(ctx context.Context, provider, account string) (Usage, error) {
-	return accountUsage(ctx, provider, account, true, false)
+	return accountUsage(ctx, provider, account, true, false, false)
+}
+
+// AccountUsageCmdOnly is AccountUsagePrintOnly with usageCmdOnly in the
+// hook's options too: magpie's own ten-minute auto-read of the account agy
+// is on (agy_auto_read.go). agy-cli checks the agy it actually runs (its
+// own copy in magpie-agy-cli included) and runs `agy usage` alone, or
+// answers Usage{NotRead: true} with no command run whenever that agy lacks
+// `agy usage`, is missing or of unknown version, or sits behind the
+// Antigravity app's gateway.
+func AccountUsageCmdOnly(ctx context.Context, provider, account string) (Usage, error) {
+	return accountUsage(ctx, provider, account, true, false, true)
 }
 
 // AccountUsageAsked is AccountUsagePrintOnly with asked in the hook's
@@ -1995,10 +2137,10 @@ func AccountUsagePrintOnly(ctx context.Context, provider, account string) (Usage
 // makes by itself (plugins#1923). A plugin that doesn't know it reads as
 // usual.
 func AccountUsageAsked(ctx context.Context, provider, account string) (Usage, error) {
-	return accountUsage(ctx, provider, account, true, true)
+	return accountUsage(ctx, provider, account, true, true, false)
 }
 
-func accountUsage(ctx context.Context, provider, account string, printOnly, asked bool) (Usage, error) {
+func accountUsage(ctx context.Context, provider, account string, printOnly, asked, usageCmdOnly bool) (Usage, error) {
 	var u Usage
 	params := map[string]any{"provider": provider, "account": account, "proxy": proxyOf(ctx)}
 	if printOnly {
@@ -2006,6 +2148,9 @@ func accountUsage(ctx context.Context, provider, account string, printOnly, aske
 	}
 	if asked {
 		params["asked"] = true
+	}
+	if usageCmdOnly {
+		params["usageCmdOnly"] = true
 	}
 	err := Call(ctx, "usage", params, &u)
 	return u, err

@@ -177,7 +177,9 @@ type Drift struct {
 	//              it names the gateway at doesn't answer (#1013);
 	//   "proxied"  the config is right, but the agent sends its requests
 	//              for the gateway through a proxy (Addr) that doesn't
-	//              pass them on to it (codex_proxy.go).
+	//              pass them on to it (codex_proxy.go), or one magpie
+	//              can't see answered them in the gateway's place (no
+	//              Addr; answeredElsewhere).
 	Kind   string `json:"kind"`
 	Field  string `json:"field"`         // the field it shows on
 	Now    string `json:"now,omitempty"` // what that field says now
@@ -303,6 +305,11 @@ func (a *Agent) drift(memo *valueMemo) *Drift {
 				return &Drift{Kind: "bypassed", Field: on.Key, Now: vals[on.Key], Want: vals[on.Key],
 					Detail: a.Name + " couldn't reach magpie at " + at.Format("15:04") + " — magpie wasn't running then, so it has none of magpie's models: quit and reopen it"}
 			}
+		}
+	}
+	if a.Answered != nil && onMagpie {
+		if d := a.answeredElsewhere(on, vals[on.Key], rec.At); d != nil {
+			return d
 		}
 	}
 	if a.LastUsed != nil && onMagpie {
@@ -1053,6 +1060,21 @@ func (a *Agent) Disconnect() (err error) {
 	if len(a.Fields) > 0 {
 		f := a.Fields[0]
 		log.Printf("%s: disconnected from magpie, %s written: %s %s, was %s", a.Name, a.Path, f.Label, orDefault(back.Left[f.Key]), orDefault(before[f.Key]))
+	}
+	return nil
+}
+
+// Leave is the user's own Disconnect: the Agents page's, the CLI's and
+// magpie's uninstall. After Disconnect, what magpie made for the agent
+// outside its config goes too (Left), as it no longer runs on magpie
+// (Armitage on Discord: Claude Magpie stayed in Spotlight). A pause or a
+// quit calls Disconnect alone, as it connects the agent again after.
+func (a *Agent) Leave() error {
+	if err := a.Disconnect(); err != nil {
+		return err
+	}
+	if a.Left != nil {
+		return a.Left()
 	}
 	return nil
 }
