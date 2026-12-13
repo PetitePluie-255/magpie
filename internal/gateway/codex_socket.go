@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/tidwall/gjson"
 
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -242,7 +243,11 @@ func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Resp
 			key = ""
 		}
 	}
-	if k := codexKeepTake(key); k != nil {
+	if k := codexKeepTake(key); k != nil && netproxy.FreshAsked(req.Context()) {
+		// asked again on a connection of its own (FirstToken's one more
+		// try): the kept socket may be the one that stalled
+		k.close()
+	} else if k != nil {
 		send, after := msg, ""
 		translated, _ := req.Context().Value(translatedSocketInputKey{}).(bool)
 		if relay && codexDeltaLapsed(req.URL.Host) {
@@ -304,7 +309,9 @@ func codexSocketMessage(req *http.Request) ([]byte, bool) {
 	defer rc.Close()
 	plain := rc
 	if enc := req.Header.Get("Content-Encoding"); enc != "" {
-		if !strings.EqualFold(enc, "zstd") {
+		switch strings.ToLower(strings.TrimSpace(enc)) {
+		case "zstd", "gzip", "x-gzip":
+		default:
 			return nil, false
 		}
 		d := &http.Request{Header: http.Header{"Content-Encoding": {enc}}, Body: rc}
@@ -497,9 +504,14 @@ func (t codexSocket) socket(req *http.Request, msg []byte, key string, shape *co
 			// a 401 too: a relay that answers HTTP with the same key
 			// may answer the socket's path with anything
 			shunCodexSocket(u.Host, hs.Status, codexRelayShun)
-		case hs.StatusCode == http.StatusUnauthorized || hs.StatusCode == http.StatusTooManyRequests ||
-			hs.StatusCode >= 500:
-			// the account's or a passing fault: HTTP says it as it is
+		case hs.StatusCode == http.StatusUnauthorized || hs.StatusCode == http.StatusPaymentRequired ||
+			hs.StatusCode == http.StatusTooManyRequests || hs.StatusCode >= 500:
+			// the account's or a passing fault: HTTP says it as it is,
+			// and the account rests on it. A 402 too: Copilot's quota
+			// spent (copilotQuotaOut) is one account's, and shunning the
+			// host sent every account there over HTTP for 10 minutes,
+			// the spent one's socket tried again each time it ended
+			// (plugins#2123)
 		default:
 			shunCodexSocket(u.Host, hs.Status, codexSocketShun)
 		}

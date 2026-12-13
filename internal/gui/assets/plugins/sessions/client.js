@@ -30,8 +30,12 @@ magpie.plugin("sessions", (ctx) => {
   let searchCtl = null;
   let searchT = 0;
   // elsewhere is the same words in every other agent's sessions, from
-  // magpie's index of what was said (cryingLiu on X): { needle, hits,
-  // indexed, total, busy }, read again while the index is still being made
+  // magpie's index of what was said (cryingLiu on X): { needle, agent,
+  // hits, indexed, total, busy }, read again while the index is still
+  // being made. The server leaves agent's own out before it counts the
+  // limit: cut first, 30 newer Codex sessions took every hit, and the one
+  // older Claude Code session wasn't shown on the Codex page (cryingLiu
+  // on X).
   let elsewhere = null;
   let elseCtl = null;
   let elseT = 0;
@@ -47,6 +51,21 @@ magpie.plugin("sessions", (ctx) => {
   let typed = null;
   let typeT = 0;
   const needleOf = (q) => q.trim().split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+  // termsOf are what a needle asks one part to hold, each anywhere in it,
+  // as the server's needleTerms: its words, and words in quotes side by side
+  const termsOf = (needle) => {
+    const segs = needle.split('"'), out = [];
+    segs.forEach((seg, i) => {
+      const phrase = i % 2 === 1 && (segs.length % 2 === 1 || i < segs.length - 1);
+      for (const w of phrase ? [seg.trim()] : seg.split(" ")) if (w && !out.includes(w)) out.push(w);
+    });
+    return out;
+  };
+  // and in text with its URL escapes undone, as the server's matchText:
+  // a run that makes no character is left as it is
+  const unescaped = (text) => text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => { try { return decodeURIComponent(run); } catch { return run; } });
+  const holdsAll = (text, terms) => { const low = needleOf(text); return terms.every((w) => low.includes(w)); };
+  const holds = (text, terms) => terms.length > 0 && (holdsAll(text || "", terms) || (/%[0-9a-f]{2}/i.test(text || "") && holdsAll(unescaped(text), terms)));
   let trashOn = false;
   // Picking sessions to delete is a mode of its own, as in Finder and Mail:
   // off, no row carries a checkbox and there is no bar over the list
@@ -324,36 +343,37 @@ magpie.plugin("sessions", (ctx) => {
       elsewhere = null;
       return;
     }
-    if (!again && elsewhere?.needle === needle && !elsewhere.error) return;
+    const shown = data?.agent || "";
+    if (!again && elsewhere?.needle === needle && elsewhere.agent === shown && !elsewhere.error) return;
     elseCtl?.abort();
     elseCtl = null;
-    const mine = elsewhere = again ? elsewhere : { needle, hits: [], busy: true };
+    const mine = elsewhere = again ? elsewhere : { needle, agent: shown, hits: [], busy: true };
     elseT = setTimeout(async () => {
       const ctl = elseCtl = new AbortController();
       try {
-        const r = await api(`sessions/said?q=${encodeURIComponent(needle)}&limit=${ELSE_MORE + 10}`, undefined, undefined, ctl.signal);
+        const r = await api(`sessions/said?q=${encodeURIComponent(needle)}&not=${encodeURIComponent(mine.agent)}&limit=${ELSE_MORE}`, undefined, undefined, ctl.signal);
         if (elsewhere !== mine) return;
-        elsewhere = { needle, busy: false, hits: r?.hits || [], indexed: r?.indexed || 0, total: r?.total || 0, listing: !!r?.listing };
+        elsewhere = { needle, agent: mine.agent, busy: false, hits: r?.hits || [], indexed: r?.indexed || 0, total: r?.total || 0, listing: !!r?.listing };
         if ((elsewhere.listing || elsewhere.indexed < elsewhere.total) && again < 40) {
           const now = elsewhere;
           elseT = setTimeout(() => { if (elsewhere === now) { elsewhere = { ...now }; elseSoon(needle, again + 1); } }, 3000);
         }
       } catch (e) {
         if (ctl.signal.aborted || elsewhere !== mine) return;
-        elsewhere = { needle, busy: false, hits: [], error: e.message };
+        elsewhere = { needle, agent: mine.agent, busy: false, hits: [], error: e.message };
       }
       if (elseCtl === ctl) elseCtl = null;
       if (view === "sessions" && !trashOn) redrawList();
     }, again || now ? 0 : SEARCH_WAIT);
   }
-  // the hits elsewhere shown with the agent shown: those of other agents
-  const elseHits = () => elsewhere && elsewhere.needle === needleOf(query) && data ? elsewhere.hits.filter((h) => h.agent !== data.agent).slice(0, ELSE_MORE) : [];
+  // the search elsewhere of the words and agent shown
+  const elseOf = () => elsewhere && data && elsewhere.needle === needleOf(query) && elsewhere.agent === data.agent ? elsewhere : null;
 
   // elseBox is the sessions of other agents that said what was searched
   // for; a click shows the conversation at the words
   function elseBox() {
-    const f = elsewhere && elsewhere.needle === needleOf(query) ? elsewhere : null;
-    const hits = elseHits();
+    const f = elseOf();
+    const hits = f ? f.hits.slice(0, ELSE_MORE) : [];
     const still = f && !f.busy && (f.listing || f.indexed < f.total);
     if (!f || (!hits.length && !still)) return null;
     const box = el("div", "list sm-else");
@@ -1581,7 +1601,7 @@ magpie.plugin("sessions", (ctx) => {
       const qo = q + (only ? "&only=" + only : "");
       if (web) {
         const a = el("a");
-        a.href = "/api/sessions/markdown?" + qo;
+        a.href = "api/sessions/markdown?" + qo;
         a.download = "";
         a.click();
         return;
@@ -1772,7 +1792,11 @@ magpie.plugin("sessions", (ctx) => {
     }
     // the first part a search found is known before anything is drawn, so
     // the fold that holds it is drawn with its steps
-    const hit = find ? parts.find((p) => (!p.kind || p.kind === "text" || p.kind === "context") && needleOf(p.text || "").includes(find)) : null;
+    // every word in one part, a said one first, else a tool's call or
+    // answer, as the server's search finds it
+    const terms = find ? termsOf(find) : [];
+    const hit = find ? parts.find((p) => (!p.kind || p.kind === "text" || p.kind === "context") && holds(p.text, terms))
+      || parts.find((p) => (p.kind === "tool_use" || p.kind === "tool_result") && holds(p.text, terms)) || null : null;
     let found = null;
     const node = (it, n) => {
       if (it.words) n.dataset.turn = "1";
@@ -1914,7 +1938,7 @@ magpie.plugin("sessions", (ctx) => {
   // browser can (CSS Custom Highlight API), never changing what is drawn
   function markFound(n, find) {
     if (typeof Highlight === "undefined" || !CSS.highlights) return;
-    const words = find.split(" ").filter(Boolean);
+    const words = termsOf(find);
     const ranges = [];
     const walk = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
     for (let tn = walk.nextNode(); tn && ranges.length < 50; tn = walk.nextNode()) {

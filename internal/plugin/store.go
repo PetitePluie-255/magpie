@@ -74,7 +74,9 @@ type List struct {
 	// Prefer is the plugin the user picked for a provider id more than
 	// one plugin signs in to (a plugin of their own beside a third
 	// party's): provider id → that plugin's spec. Without it the last of
-	// them in Plugins serves the id, as in OpenCode.
+	// them in Plugins serves the id, as in OpenCode, except that a third
+	// party's package never takes one from a community plugin (auths in
+	// host.js).
 	Prefer map[string]string `json:"prefer,omitempty"`
 }
 
@@ -517,8 +519,9 @@ var gitSpec = lazyre.New(`^(?:(?:github|gitlab|bitbucket):|git\+[a-z]+://|git://
 func IsGit(spec string) bool { return !IsPath(spec) && gitSpec.MatchString(spec) }
 
 // gitName is the package bun installed from the git spec: the dependency
-// of plugins/package.json bun added it as (it keeps spec as given), ""
-// when there is none.
+// of plugins/package.json bun added it as. A different ref or equivalent
+// GitHub address can name it too, when only one dependency names that repo.
+// An exact spec takes precedence. An unidentified dependency gives "".
 func gitName(spec string) string {
 	var pj struct {
 		Dependencies map[string]string `json:"dependencies"`
@@ -532,7 +535,21 @@ func gitName(spec string) string {
 			return name
 		}
 	}
-	return ""
+	gh, remote, _ := gitSource(spec)
+	found := ""
+	for name, s := range pj.Dependencies {
+		if !IsGit(s) {
+			continue
+		}
+		otherGH, otherRemote, _ := gitSource(WithoutUser(s))
+		if gh != "" && strings.EqualFold(gh, otherGH) || remote != "" && remote == otherRemote {
+			if found != "" {
+				return ""
+			}
+			found = name
+		}
+	}
+	return found
 }
 
 // Name is the package spec names, without its version: "@scope/x" of
@@ -781,7 +798,10 @@ func notPlugin(target string) error {
 // pinned one already at npm's newest stays as its spec says.
 func Update(ctx context.Context) error {
 	var errs []error
-	for _, e := range Load().Plugins {
+	es := Load().Plugins
+	defer setUpdating(0, 0)
+	for i, e := range es {
+		setUpdating(i, len(es))
 		if !IsPath(e.Spec) {
 			v := ""
 			if !IsGit(e.Spec) {
@@ -814,9 +834,33 @@ func Update(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("%s: %w", e.Spec, err))
 		}
 	}
+	setUpdating(len(es), len(es))
 	settleWaiting()
 	Restart()
 	return errors.Join(errs...)
+}
+
+// updating is how far the Update running now has gone, in plugins: done
+// of total, 0 of 0 while none runs. The page's Update all fills its
+// banner's bottom edge with it (chen on Discord: nine plugins updating
+// one after another, and nothing but "Updating…" to go on).
+var updating struct {
+	sync.Mutex
+	done, total int
+}
+
+func setUpdating(done, total int) {
+	updating.Lock()
+	updating.done, updating.total = done, total
+	updating.Unlock()
+}
+
+// UpdateProgress is how many of its plugins the running Update has done,
+// of how many; 0 of 0 when none runs (GET /api/plugins/progress).
+func UpdateProgress() (done, total int) {
+	updating.Lock()
+	defer updating.Unlock()
+	return updating.done, updating.total
 }
 
 // indexOf is the plugin name means in l: the one added as name exactly,
@@ -1009,8 +1053,62 @@ func Called(pkg, name string) bool {
 }
 
 // install puts an npm package into plugins/ with bun add, its scripts
-// left unrun as OpenCode leaves them.
+// left unrun as OpenCode leaves them. A download Bun's connection lost
+// is tried again, after installAgainAfter's waits: the add left nothing
+// of itself (Bun 1.4.2 writes neither package.json nor bun.lock, and the
+// copy installed stays), and the hourly update otherwise left the plugin
+// at the version before for another hour, its row saying the new one
+// "isn't installed" (plugins#2263, AlanOpsLab: "ConnectionClosed
+// downloading package manifest", five times in ten days). Between tries
+// installMu is free, and a ctx that ends gives the failure back.
 func install(ctx context.Context, spec string) error {
+	err := installOnce(ctx, spec)
+	for _, wait := range installAgainAfter {
+		if err == nil || !downloadCut(err) {
+			return err
+		}
+		log.Printf("plugins: %s: a download was cut, trying again in %s: %v", spec, wait, err)
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return err
+		case <-t.C:
+		}
+		err = installOnce(ctx, spec)
+	}
+	return err
+}
+
+// installAgainAfter are install's waits before it tries a cut download
+// again (tests shorten them).
+var installAgainAfter = []time.Duration{5 * time.Second, 20 * time.Second}
+
+// downloadCut is whether Bun said a download failed on the way, not with
+// an answer: "error: ConnectionClosed downloading package manifest <name>"
+// (Bun 1.4.2, a registry that closes the connection on it), a Timeout or
+// a connection refused or reset, for a manifest or a tarball. A registry's
+// answer (a 404, a 401) Bun says as "GET <url> - 404", and it isn't tried
+// again. Every bun run the error carries is read: the dist branch's add,
+// after npm's, wraps them both.
+func downloadCut(err error) bool {
+	if err == nil {
+		return false
+	}
+	if bunDownloadCut.MatchString(ansi.ReplaceAllString(err.Error(), "")) {
+		return true
+	}
+	cut := false
+	walkBunRuns(err, func(re *bunRunError) {
+		cut = cut || bunDownloadCut.MatchString(ansi.ReplaceAllString(re.out, ""))
+	})
+	return cut
+}
+
+var bunDownloadCut = lazyre.New(`(?m)^\s*error: [A-Za-z][A-Za-z0-9_]* downloading (?:package manifest|tarball) `)
+
+// installOnce is one try of install.
+func installOnce(ctx context.Context, spec string) error {
 	bun, err := Bun(ctx)
 	if err != nil {
 		return err
@@ -1044,6 +1142,13 @@ func install(ctx context.Context, spec string) error {
 	mendDist(ctx, bun)
 	before := depsNow()
 	err = bunAdd(ctx, bun, spec)
+	// npm's newest is asked of npm's own registry beside npmmirror
+	// (fetchLatest), which may not have copied it yet: bun, installing
+	// from the mirror with 「国内镜像」, then finds no such version, and the
+	// add is made from npm's own
+	if err != nil && mirrorBehind(err) {
+		err = bunAdd(npmOwn(ctx), bun, spec)
+	}
 	// a @magpie-community package or version npm doesn't have (a new
 	// one waits for an owner to publish it there) comes from the
 	// community repo's dist branch; one Bun's minimumReleaseAge holds
@@ -1103,6 +1208,17 @@ func bunAdd(ctx context.Context, bun, spec string, keep ...string) error {
 		err = bunAddOnce(ctx, bun, spec)
 	}
 	return err
+}
+
+// mirrorBehind is whether err is bun, installing from the 「国内镜像」
+// switch's npmmirror, finding no version of a package that matches what
+// was asked: one npm has published and the mirror hasn't copied yet. Bun
+// 1.4.5 says `No version matching "2.1.4" found for specifier "<name>"
+// (but package exists)` and writes nothing.
+func mirrorBehind(err error) bool {
+	var re *bunRunError
+	return errors.As(err, &re) && strings.Contains(ansi.ReplaceAllString(re.out, ""), "No version matching") &&
+		Registry().From == FromChina
 }
 
 func bunAddOnce(ctx context.Context, bun, spec string) error {
@@ -1192,7 +1308,7 @@ var newestOf = func(ctx context.Context, name string) string {
 	cancel()
 	if err == nil || errors.Is(err, errNotFound) {
 		npmMu.Lock()
-		npmCached()[name] = npmEntry{info, time.Now()}
+		npmCached()[name] = npmEntry{Info: info, At: time.Now(), WeeklyAt: time.Now()}
 		saveNPM()
 		npmMu.Unlock()
 	}

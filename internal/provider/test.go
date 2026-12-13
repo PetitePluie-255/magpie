@@ -286,18 +286,18 @@ func tiny(ctx context.Context, q Provider, proto Protocol, model string) (url, b
 	if q.Account != nil && q.Account.Stream && body != "" {
 		body = strings.TrimSuffix(body, "}") + `,"stream":true}`
 	}
-	if q.OpenCodeFree(model) && body != "" {
+	if q.OpenCodeShaped(model) && body != "" {
 		if q.ZenFreeOnGo(model) && proto != Gemini {
 			// one of Zen's free models an OpenCode Go key lists, asked at
 			// Zen's free tier as the gateway asks it (forwardOnce), and
-			// signed there with the public key (probeOnce); asked at Go
+			// signed there with the user's key (probeOnce); asked at Go
 			// it was refused "isn't included in OpenCode Go" (CorrectRoad
 			// on X, 测试模型)
 			if u := ZenFreeOnGoURL(url, proto); u != "" {
 				url = u
 			}
 		}
-		url, body = OpenCodeFreeURL(url, proto), zenFreeProbe(proto, body)
+		url, body = OpenCodeFreeURL(url, proto), zenFreeProbe(proto, body, q.OpenCodePrompt(model, "", time.Now()))
 	}
 	if q.IsCline() && body != "" {
 		body = clineProbe(body)
@@ -477,6 +477,11 @@ func tinyBody(q Provider, proto Protocol, model string) (url, body string) {
 			// Factory's generate route. droid sends no stream field.
 			return q.Base(Gemini) + "/generate", fmt.Sprintf(`{"model":%q,"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, model)
 		}
+		if q.GeminiRelay() {
+			// a relay's, which may need the model in the body too, as the
+			// gateway sends it (gemini_relay.go, #9764)
+			return q.Base(Gemini) + GeminiPath(model, false), fmt.Sprintf(`{"model":%q,"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}`, model)
+		}
 		return q.Base(Gemini) + GeminiPath(model, false), `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}`
 	}
 	return "", ""
@@ -564,7 +569,7 @@ func (p Provider) drawsOnImages(model string) bool {
 		return false
 	}
 	if p.Account != nil {
-		return p.Account.Agent == "copilot" && slices.ContainsFunc(catalog.LiveDrawers(p.ID), func(m catalog.Model) bool { return m.ID == model })
+		return p.Account.Agent == "copilot" && slices.ContainsFunc(catalog.LiveDrawersShared(p.ID), func(m catalog.Model) bool { return m.ID == model })
 	}
 	return catalog.ImagesAPI(model)
 }
@@ -618,6 +623,81 @@ func (p Provider) TestModels(ctx context.Context, models []string) []Result {
 	return out
 }
 
+// KeyTest is one key's answers in TestEveryKey: the key by its id
+// (KeyInfo.ID) and its name (its own, else its masked value), with a
+// result for each model in the order they were asked.
+type KeyTest struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Results []Result `json:"results"`
+}
+
+// everyKeyAtOnce is how many requests TestEveryKey has out at once in
+// all, whatever the number of keys.
+const everyKeyAtOnce = 8
+
+// TestEveryKey is TestModels on each key that's on, every test pinned to
+// its key as Test on account… pins one (keyNamed). RainsFlyToDead on X:
+// each model was tested with the first key that serves it, so a dead
+// key, or a key its vendor serves some models on and not others, went
+// unseen. A key has at most four requests out at a time, as TestModels
+// sends, and everyKeyAtOnce in all, so a provider of many keys doesn't
+// flood its vendor. A key's first model is asked alone: refused (401),
+// the key is dead, and its other models aren't asked, each given that
+// answer. Nil for a signed-in provider, one with fewer than two keys on,
+// or no models: TestModels is the test then.
+func (p Provider) TestEveryKey(ctx context.Context, models []string) []KeyTest {
+	if p.Account != nil || len(models) == 0 {
+		return nil
+	}
+	on := p.KeysOn()
+	if len(on) < 2 {
+		return nil
+	}
+	ctx = withUnreached(p.ownRequests(p.Via(ctx), probelog.KindTest))
+	all := make(chan struct{}, everyKeyAtOnce)
+	ask := func(id, model string) Result {
+		all <- struct{}{}
+		defer func() { <-all }()
+		if err := context.Cause(ctx); err != nil {
+			// stopped, or out of time, before its turn came
+			return Result{Model: model, Error: "not asked: " + err.Error()}
+		}
+		return p.testOne(TestOn(ctx, id), model)
+	}
+	out := make([]KeyTest, len(on))
+	var wg sync.WaitGroup
+	for i, k := range on {
+		out[i] = KeyTest{ID: keyID(k.Key), Name: KeyShown(k.Name, k.Key), Results: make([]Result, len(models))}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id, rs := out[i].ID, out[i].Results
+			if rs[0] = ask(id, models[0]); !rs[0].OK && rs[0].Status == http.StatusUnauthorized {
+				for j := 1; j < len(rs); j++ {
+					rs[j] = rs[0]
+					rs[j].Model = models[j]
+				}
+				return
+			}
+			one := make(chan struct{}, 4)
+			var kw sync.WaitGroup
+			for j := 1; j < len(models); j++ {
+				kw.Add(1)
+				go func() {
+					defer kw.Done()
+					one <- struct{}{}
+					defer func() { <-one }()
+					rs[j] = ask(id, models[j])
+				}()
+			}
+			kw.Wait()
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
 func (p Provider) testOne(ctx context.Context, model string) Result {
 	if pat, off := ModelDisabled(p.ID, model); off {
 		// the user disabled it (#1867): not even a test reaches it
@@ -633,6 +713,9 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 		r.Millis = time.Since(t0).Milliseconds()
 		if err != nil {
 			r.Error = err.Error()
+			if de := (*DecideError)(nil); errors.As(err, &de) {
+				r.Status = de.Status
+			}
 			return r
 		}
 		r.OK, r.Status = true, http.StatusOK
@@ -976,8 +1059,9 @@ func (p Provider) testModel(q Provider, proto Protocol, skip ...string) string {
 			for _, m := range pool {
 				if public && !p.OpenCodeFree(m.ID) || !public && p.ZenFreeOnGo(m.ID) {
 					// a Go key is tested on a model Go serves it, never
-					// on one of Zen's free models it lists, which the
-					// public key answers whatever the key (opencode_go_zen.go)
+					// on one of Zen's free models it lists, which is asked
+					// again with the public key when Zen turns the key
+					// away (opencode_go_zen.go)
 					continue
 				}
 				if !p.DecidesModel(m.ID) && !off(p.ID, m.ID) && !slices.Contains(skip, m.ID) && want(m.ID) && sees(m.ID) {
@@ -1268,7 +1352,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		req.Header.Set("anthropic-version", "2023-06-01")
 	}
 	if OpenCodeURL(url) {
-		OpenCodeClient(req.Header, "", "") // a session of the probe's own, from the home folder
+		OpenCodeClient(req.Header, "", "", "") // a session of the probe's own, from the home folder
 	}
 	if p.IsCline() {
 		ClineClient(req.Header)
@@ -1289,10 +1373,13 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		// the test is told the error (WaitHeader, plugins#827)
 		req.Header.Set(WaitHeader, strconv.Itoa(int(wait/time.Second)))
 	}
-	if err := p.zenFreeSigner(req).Sign(ctx, req, proto, body); err != nil {
+	if err := p.Sign(ctx, req, proto, body); err != nil {
 		r.Error = err.Error()
 		return r
 	}
+	// the OpenCode account, else the user's key, and what OpenCode's
+	// Console gives it, as the gateway sends it (opencode_account.go)
+	OpenCodeFreeAuth(req)
 	if OpenCodeURL(url) {
 		// gzipped, as the gateway sends it and OpenCode 2.4.3 and later
 		// send theirs (opencode_gzip.go)
@@ -1345,14 +1432,24 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		// a vendor that takes one of the two key headers alone
 		res, err = RetryOneAuth(p, req, res, send)
 	}
+	if err == nil && proto == Gemini {
+		// a relay's Gemini API that takes the key as a Bearer token alone
+		// (gemini_relay.go, #9764)
+		res, err = RetryGeminiBearer(p, req, res, send)
+	}
 	if err == nil && proto == Chat {
 		// a GLM Coding Plan's key at Zhipu's pay-as-you-go endpoint
 		res, err = RetryZhipuCoding(p, req, res, send)
 	}
 	if err == nil && OpenCodeURL(req.URL.String()) {
+		// one of Zen's free models whose key Zen turned away as a key,
+		// asked again signed out, as the gateway asks it
+		res, err = RetryZenFreePublic(p, proto, req, res, send)
+	}
+	if err == nil && OpenCodeURL(req.URL.String()) {
 		// a free model OpenCode Go turns away ("Model is unavailable",
 		// "isn't included in OpenCode Go") asked at Zen's free tier with
-		// the public key, as the gateway asks it
+		// the user's key, as the gateway asks it
 		res, err = RetryOpenCodeFreeOnZen(p, proto, req, res, send)
 	}
 	if err == nil {

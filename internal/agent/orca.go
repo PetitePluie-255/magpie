@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -11,7 +12,7 @@ import (
 	"github.com/yetone/magpie/internal/appdir"
 )
 
-// Orca (orca.dev, github.com/stablyai/orca, read at v1.4.281) is a
+// Orca (orca.dev, github.com/stablyai/orca, read at v1.4.290) is a
 // desktop app that runs agents in parallel worktrees. It keeps no provider
 // of its own: its chat runs the user's own Codex and Claude Code CLIs
 // (src/main/runtime/agent-session/installation/
@@ -126,6 +127,44 @@ func orcaDataDir(home, cfg string) string {
 	return filepath.Join(cfg, "Orca")
 }
 
+// OrcaClaudeConfigs are the .claude.json files of the Claude Code
+// accounts Orca manages, each Claude Code's own while Orca runs it on that
+// account with CLAUDE_CONFIG_DIR at the profile's home: <userData>/
+// claude-profiles/<account>/home (src/main/claude-accounts/profiles/
+// claude-profile-paths.ts, claude-profile-homes.ts, v1.4.290). Orca
+// brings the user's own .claude.json mcpServers into each on every launch,
+// but only adds: a server gone from the user's file stays in the profile's
+// (claude-profile-state.ts mergeClaudeProfileState). The file is the one
+// Orca and Claude Code read there, the legacy .config.json if it is there
+// (claude-folder-trust-file.ts resolveClaudeGlobalConfigFile); a profile
+// with neither is set up from the user's file on its next launch, and one
+// that is a link Orca leaves alone as the user's (copyState).
+func OrcaClaudeConfigs(home string) []string {
+	cfg := appdir.Getenv("XDG_CONFIG_HOME")
+	if cfg == "" {
+		cfg = filepath.Join(home, ".config")
+	}
+	root := filepath.Join(orcaDataDir(home, cfg), "claude-profiles")
+	ids, _ := os.ReadDir(root)
+	var out []string
+	for _, id := range ids {
+		h := filepath.Join(root, id.Name(), "home")
+		if fi, err := os.Lstat(h); err != nil || !fi.IsDir() {
+			continue
+		}
+		for _, name := range []string{".config.json", ".claude.json"} {
+			p := filepath.Join(h, name)
+			if fi, err := os.Lstat(p); err == nil {
+				if fi.Mode().IsRegular() {
+					out = append(out, p)
+				}
+				break
+			}
+		}
+	}
+	return out
+}
+
 func orca(home, cfg string) *Agent {
 	dir := orcaDataDir(home, cfg)
 	// installed is each engine installed here, in orcaEngines' order
@@ -171,10 +210,11 @@ func orca(home, cfg string) *Agent {
 	a = &Agent{
 		ID: "orca", Name: "Orca", Icon: "orca", UA: []string{"orca_desktop"},
 		Dir: dir, Runs: installed, OffTakes: offTakes,
-		// its data folder or its app; never `orca` on PATH or ~/.orca
-		// alone, which GNOME's screen reader of that name has
+		// its app, or its data folder where an uninstall cannot be told
+		// from it; on Windows its executable is what says it is installed
+		// (#9712), never the data folder an uninstall leaves behind
 		detect: func() bool {
-			return isDir(dir) && !macAppRemoved("orca") || a.HasApp()
+			return a.HasApp() || isDir(dir) && orcaOS != "windows" && !macAppRemoved("orca")
 		},
 		Notice: func() string {
 			if !on() {

@@ -55,6 +55,8 @@ type modelCountJSON struct {
 var agentMenus = map[string]func() int{
 	"codex":       func() int { return 100 },
 	"antigravity": gateway.AntigravityMenuModels,
+	// Infinitary's connection file refuses a connection of more (infinitary.go)
+	"infinitary": func() int { return agent.InfinitaryMaxModels },
 }
 
 // agentMenu is how many models agent id's app's menu takes, 0 for every
@@ -142,6 +144,23 @@ type agentModelJSON struct {
 	// (KindRemote), so by maker its models stand under its name, as the
 	// routing groups do, not among the makers' (maohy915 on X)
 	Server bool `json:"server,omitempty"`
+	// Route: one of a Remote magpie's routing groups, as its list said
+	// (provider.Entry.RemoteGroup): still its provider's model here, which
+	// its visibility and order go by, but drawn with the routing groups,
+	// under the provider's name, not among its models (maohy915 on X)
+	Route bool `json:"route,omitempty"`
+	// Local: a server on one of the user's computers runs it
+	// (provider.Entry.LocalServer): its provider is one here (Ollama, LM
+	// Studio, ...: KindLocal), or, with RunBy, one there runs a Remote
+	// magpie's model, which the list draws as a group of their own, after
+	// the user's own, named RunBy · the Remote's name (maohy915 on X:
+	// 远程magpie中Ollama的还没有单独列出)
+	Local bool `json:"local,omitempty"`
+	// RunBy and RunIcon: the server there that runs a Remote magpie's
+	// model, as its list said: its name (magpie_by) and logo
+	// (magpie_local)
+	RunBy   string `json:"runBy,omitempty"`
+	RunIcon string `json:"runIcon,omitempty"`
 }
 
 // takesCatalog reports whether an agent picks among magpie's catalog: some
@@ -180,8 +199,12 @@ func fieldsOf(a *agent.Agent, vals map[string]string, own bool) []fieldJSON {
 		if opts == nil {
 			opts = []agent.Option{}
 		}
+		gone := ""
+		if f.Gone != nil {
+			gone = f.Gone()
+		}
 		out = append(out, fieldJSON{Key: f.Key, Label: f.Label, Value: vals[f.Key], Options: opts,
-			Unserved: unservedIn(opts, i == 0 && !own, unserved), Setting: settingOf(f.Setting)})
+			Unserved: unservedIn(opts, i == 0 && !own, unserved), Setting: settingOf(f.Setting), Gone: gone})
 	}
 	return out
 }
@@ -370,6 +393,17 @@ func agentModelList(a *agent.Agent) []agentModelJSON {
 			}
 			m.Server = p.Kind == provider.KindLocal || p.Kind == provider.KindRemote
 		}
+		if e.RemoteGroup() {
+			// a group has no maker: a name like a model's doesn't make one
+			m.Route, m.Logo, m.Maker, m.Released = true, "", "", ""
+		}
+		if lg := e.LocalServer(); lg != "" {
+			m.Local = true
+			if e.Provider.IsRemoteMagpie() {
+				// named as that magpie names it, else by its logo
+				m.RunBy, m.RunIcon = cmp.Or(e.By, lg), lg
+			}
+		}
 		out = append(out, m)
 	}
 	return out
@@ -511,7 +545,7 @@ func agentModelsAPI(mux *http.ServeMux) {
 		models := agentModelList(a)
 		writeJSON(rw, map[string]any{"models": models, "left": agentLeftOut(models), "ordered": len(provider.ModelOrder(a.ListsFor())) > 0, "only": only,
 			"joins": provider.PicksJoin(a.ListsFor()),
-			"own":   a.OwnModels(a.Values()), "ownHidden": provider.OwnModelsHidden(a.ListsFor())})
+			"own":   a.OwnModels(a.Values()), "ownHidden": provider.OwnModelsLeftOut(a.ListsFor())})
 	})
 	// hidden is every entry to take out of the agent's lists; the others
 	// are shown, and one the agent is set to is kept in whatever is asked
@@ -571,7 +605,7 @@ func agentModelsAPI(mux *http.ServeMux) {
 				fail(rw, err)
 				return
 			}
-			writeJSON(rw, map[string]any{"ownHidden": provider.OwnModelsHidden(a.ListsFor())})
+			writeJSON(rw, map[string]any{"ownHidden": provider.OwnModelsLeftOut(a.ListsFor())})
 			return
 		}
 		if in.Joins != nil {

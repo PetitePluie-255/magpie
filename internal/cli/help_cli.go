@@ -59,6 +59,9 @@ func helpFor(args []string) string {
 	case "provider", "providers":
 		return providerUsage
 	case "agent", "agents":
+		if len(args) > 1 && args[1] == "uninstall" {
+			return agentUninstallUsage
+		}
 		if cmd == "agent" || len(args) > 1 && args[1] == "config" {
 			return agentConfigUsage
 		}
@@ -104,6 +107,10 @@ func helpFor(args []string) string {
 		return s3Usage
 	case "github":
 		return githubUsage
+	case "azure":
+		return azureUsage
+	case "drive", "gdrive":
+		return driveUsage
 	case "claude-code":
 		return claudeCodeUsage
 	case "settings":
@@ -160,6 +167,13 @@ func agentHelp(a *agent.Agent) string {
 	fmt.Fprintf(&b, "  magpie %s disconnect       take magpie out and restore its previous settings\n", id)
 	fmt.Fprintf(&b, "  magpie %s default          disconnect if connected, otherwise reset its model\n", id)
 	fmt.Fprintf(&b, "  magpie %s <field> default  that field back to its own default\n", id)
+	// where fast is the agent's own (Aside's fast role), the two words
+	// alone set that field, so the last word is not left out
+	tier := "[on|off|ultra]"
+	if a.Field("fast") != nil || modelAlias(a, "fast") {
+		tier = "on|off|ultra"
+	}
+	fmt.Fprintf(&b, "  magpie %s fast <provider/model> %s   send its requests for that model in the vendor's fast mode, as the bolt in its model list does\n", id, tier)
 	if a.Start != nil {
 		bin := a.Start().Bin
 		fmt.Fprintf(&b, "  magpie %s run [args…]      start %s, on magpie while its model is magpie's (what your shell's %s runs)\n", id, bin, bin)

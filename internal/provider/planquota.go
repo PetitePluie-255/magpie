@@ -1060,7 +1060,7 @@ func PlanQuotas(ctx context.Context) []SubscriptionQuota {
 	c.Lock()
 	// with allowances read only when asked, the cards stand as they were
 	// last read till the user asks (#1518)
-	if !again && c.data != nil && (time.Since(c.at) < time.Minute || heldRead(ctx)) {
+	if !again && c.data != nil && (time.Since(c.at) < time.Minute || servedKept(ctx)) {
 		defer c.Unlock()
 		return c.data
 	}
@@ -1093,9 +1093,7 @@ func PlanQuotas(ctx context.Context) []SubscriptionQuota {
 			}
 			user := ""
 			if len(keys) > 1 {
-				if user = k.Name; user == "" {
-					user = Mask(k.Key)
-				}
+				user = KeyShown(k.Name, k.Key)
 			}
 			if wantsCard(ctx, p.ID, user) {
 				jobs = append(jobs, job{q, src, k.Key, user})
@@ -1173,6 +1171,9 @@ func PlanQuotas(ctx context.Context) []SubscriptionQuota {
 		if q != nil {
 			// Set this after keepReading, which can restore a card from disk.
 			q.glmPlan = strings.HasSuffix(jobs[i].src.url, "/api/monitor/usage/quota/limit")
+			if jobs[i].user != "" {
+				q.Key = keyID(jobs[i].key) // the key the card names (SubscriptionQuota.Key)
+			}
 			out = append(out, *q)
 		}
 	}

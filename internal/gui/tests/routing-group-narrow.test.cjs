@@ -55,6 +55,7 @@ function serve(lang, web) {
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json(groups);
     if (url.pathname === "/api/groups/savings") return json({ glm: { calls: 40, cost: 1.2, alone: 3.4, member: glm[2] } });
+    if (url.pathname === "/api/groups/saved") return json({}); // what every group saved, over the page (saved.js)
     if (url.pathname === "/api/usage/quotas") return json(quotas);
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true } });
     if (url.pathname.startsWith("/api/")) return json({});
@@ -80,6 +81,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
         await page.addInitScript((nav) => localStorage.setItem("magpie.navLayout", nav), nav);
+        // the found groups shown, not folded below the user's (group-pin-found.test.cjs)
+        await page.addInitScript(() => localStorage.setItem("magpie.routingFoundOpen", "1"));
         await page.route("**/*", serve(lang, false));
         await page.goto("http://magpie.test/?view=groups");
         const rows = page.locator(".rt-groups > .rt-group");

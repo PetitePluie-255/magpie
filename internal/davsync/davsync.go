@@ -97,6 +97,18 @@ type Config struct {
 	Endpoint  string `json:"endpoint,omitempty"`
 	Region    string `json:"region,omitempty"`
 	PathStyle bool   `json:"pathStyle,omitempty"`
+	// Container is a container's address as the Azure portal gives it,
+	// a SAS token after it or not, which Configure and PreviewWith read
+	// into URL, Endpoint and Password (ParseAzureContainer): never saved.
+	// Azure Blob's Endpoint is its Blob service when it isn't the
+	// account's own at blob.core.windows.net, and Password its SAS token
+	// or account key.
+	Container string `json:"container,omitempty"`
+	// GoogleSignIn is the Google sign-in (StartGDriveSignIn) the Settings
+	// form names for Google Drive, which Configure and PreviewWith read
+	// into URL's account and Password, its refresh token: never saved, so
+	// the token never passes through the page.
+	GoogleSignIn string `json:"googleSignIn,omitempty"`
 	// GitHub alone: an empty branch uses the repository's default branch.
 	Branch string `json:"branch,omitempty"`
 	// GitHub alone: who the sync's commits are by, its author and
@@ -280,6 +292,12 @@ func (c Config) Kind() string {
 	}
 	if c.S3() {
 		return "S3"
+	}
+	if c.Azure() {
+		return "Azure"
+	}
+	if c.GDrive() {
+		return "Drive"
 	}
 	return "WebDAV"
 }
@@ -498,6 +516,14 @@ func Load() (Config, bool) {
 func Configure(c Config) error {
 	c.Other = nil // kept here, never given
 	c.Servers = nil
+	c, err := c.fromContainer()
+	if err != nil {
+		return err
+	}
+	signIn := c.GoogleSignIn // taken once the setup is saved
+	if c, err = c.fromGoogleSignIn(false); err != nil {
+		return err
+	}
 	c.URL, c.User = strings.TrimSpace(c.URL), strings.TrimSpace(c.User)
 	c.Endpoint, c.Region = strings.TrimSpace(c.Endpoint), strings.TrimSpace(c.Region)
 	c.Branch = strings.TrimSpace(c.Branch)
@@ -506,7 +532,18 @@ func Configure(c Config) error {
 		c.GitName, c.GitEmail = "", "" // the default as typed stays the default
 	}
 	if !c.S3() { // WebDAV's own: nothing of an S3 setup left behind
-		c.Endpoint, c.Region, c.PathStyle = "", "", false
+		if !c.Azure() {
+			c.Endpoint = ""
+		}
+		c.Region, c.PathStyle = "", false
+	}
+	if c.Azure() { // a SAS token or key, no user; a SAS URL is its token
+		c.User, c.Password = "", azureToken(c.Password)
+	}
+	if c.GDrive() { // the account is the address's; the sign-in's token
+		email, prefix := gdriveParts(c.URL)
+		c.URL = GDriveAddress(email, strings.Join(prefix, "/"))
+		c.User, c.Password = "", strings.TrimSpace(c.Password)
 	}
 	if !c.GitHub() {
 		c.Branch, c.GitName, c.GitEmail = "", "", ""
@@ -534,6 +571,12 @@ func Configure(c Config) error {
 				}
 				if c.S3() {
 					return fmt.Errorf("type the secret for the access key %s on %s: the one saved is only used with the server and key it was given for", c.User, c.server())
+				}
+				if c.Azure() {
+					return fmt.Errorf("type a SAS token or account key for %s: the one saved is only used with the storage account it was given for", c.server())
+				}
+				if c.GDrive() {
+					return fmt.Errorf("sign in with Google as %s: the sign-in saved is only used with the Google account it was made with", c.server())
 				}
 				who := c.server()
 				if c.User != "" {
@@ -569,6 +612,12 @@ func Configure(c Config) error {
 		if c.S3() && c.Password == "" {
 			return fmt.Errorf("type the secret for the access key %s", c.User)
 		}
+		if c.Azure() && c.Password == "" {
+			return errors.New("Azure Blob sync needs a SAS token for the container, with Read, Add, Create, Write, Delete and List, or the storage account's key")
+		}
+		if c.GDrive() && c.Password == "" {
+			return errors.New("Google Drive sync needs a sign-in with Google")
+		}
 		if c.Passphrase == "" {
 			return errors.New("sync needs a passphrase: the file is sealed with it before it leaves this computer")
 		}
@@ -581,6 +630,9 @@ func Configure(c Config) error {
 			if c.S3() {
 				return errors.New("the passphrase is the access key's secret: the S3 server holds it, and could open the file with it. Pick a passphrase of its own")
 			}
+			if c.Azure() {
+				return errors.New("the passphrase is the SAS token or account key: Azure holds it, and could open the file with it. Pick a passphrase of its own")
+			}
 			return errors.New("the passphrase is the server's password: the server is sent the password, and could open the file with it. Pick a passphrase of its own")
 		}
 		b, err := json.MarshalIndent(c, "", "  ")
@@ -590,6 +642,9 @@ func Configure(c Config) error {
 		os.MkdirAll(settings.Dir(), 0o755)
 		if err := edit.WriteAtomic(path("sync.json"), b); err != nil {
 			return err
+		}
+		if signIn != "" {
+			signedIn(signIn, true) // sync.json holds its token now, alone
 		}
 		return os.Chmod(path("sync.json"), 0o600)
 	})
@@ -603,9 +658,18 @@ func Check(c Config) error {
 }
 
 // server is the host c's password or secret goes with: the WebDAV
-// address's, or the S3 endpoint's (AWS's when none is given).
+// address's, the S3 endpoint's (AWS's when none is given), the Azure
+// storage account's Blob service, or the Google account's email.
 func (c Config) server() string {
+	if c.GDrive() {
+		email, _ := gdriveParts(c.URL)
+		return email
+	}
 	a := strings.TrimSpace(c.URL)
+	if c.Azure() {
+		account, _, _ := azureParts(c.URL)
+		a = azureEndpoint(c.Endpoint, account)
+	}
 	if c.S3() {
 		if strings.TrimSpace(c.Endpoint) == "" {
 			return "AWS"
@@ -652,6 +716,16 @@ func (c Config) sameAccount(o Config) bool {
 		a, ea := newGitHub(c)
 		b, eb := newGitHub(o)
 		return c.GitHub() && o.GitHub() && ea == nil && eb == nil && strings.EqualFold(a.repo, b.repo)
+	}
+	if c.GDrive() || o.GDrive() { // one Google account, whatever the folder
+		ce, _ := gdriveParts(c.URL)
+		oe, _ := gdriveParts(o.URL)
+		return c.GDrive() && o.GDrive() && ce != "" && ce == oe
+	}
+	if c.Azure() || o.Azure() { // one storage account, whatever the container
+		ca, _, _ := azureParts(c.URL)
+		oa, _, _ := azureParts(o.URL)
+		return c.Azure() && o.Azure() && ca == oa && strings.EqualFold(azureEndpoint(c.Endpoint, ca), azureEndpoint(o.Endpoint, oa))
 	}
 	if c.S3() || o.S3() { // one access key at one endpoint, whatever the bucket
 		return c.S3() && o.S3() && strings.TrimSpace(c.User) == strings.TrimSpace(o.User) &&
@@ -704,11 +778,16 @@ type View struct {
 	PassphraseSet bool   `json:"passphraseSet,omitempty"`
 	Keys          bool   `json:"keys"`
 	Agents        bool   `json:"agents"`
-	Kind          string `json:"kind,omitempty"` // "webdav", "s3" or "github", when on
+	Kind          string `json:"kind,omitempty"` // "webdav", "s3", "github", "azure" or "drive", when on
 	Endpoint      string `json:"endpoint,omitempty"`
-	Region        string `json:"region,omitempty"`
-	PathStyle     bool   `json:"pathStyle,omitempty"`
-	Branch        string `json:"branch,omitempty"`
+	// Container is Azure Blob's container as the portal names it, with
+	// its prefix and no token, and AccountKey whether the saved secret is
+	// the account's key rather than a SAS token (azureView)
+	Container  string `json:"container,omitempty"`
+	AccountKey bool   `json:"accountKey,omitempty"`
+	Region     string `json:"region,omitempty"`
+	PathStyle  bool   `json:"pathStyle,omitempty"`
+	Branch     string `json:"branch,omitempty"`
 	// GitName and GitEmail are who GitHub sync commits as, none for
 	// CommitDefault (Config.GitName)
 	GitName  string `json:"gitName,omitempty"`
@@ -767,15 +846,22 @@ type View struct {
 	// LibraryLeft and LibraryProblems are the last sync's (state)
 	LibraryLeft     []string `json:"libraryLeft,omitempty"`
 	LibraryProblems []string `json:"libraryProblems,omitempty"`
+	// Drive is whether this build offers Google Drive (GDriveAvailable)
+	Drive bool `json:"drive,omitempty"`
+	// Account is the Google account Google Drive sync is signed in as,
+	// what the page shows where another kind shows its server
+	Account string `json:"account,omitempty"`
 }
 
 // OtherView is the other kind's server as the Settings page shows it.
 type OtherView struct {
-	Kind        string `json:"kind"` // "webdav", "s3" or "github"
+	Kind        string `json:"kind"` // "webdav", "s3", "github", "azure" or "drive"
 	URL         string `json:"url"`
 	User        string `json:"user,omitempty"`
 	PasswordSet bool   `json:"passwordSet,omitempty"`
 	Endpoint    string `json:"endpoint,omitempty"`
+	Container   string `json:"container,omitempty"`
+	AccountKey  bool   `json:"accountKey,omitempty"`
 	Region      string `json:"region,omitempty"`
 	PathStyle   bool   `json:"pathStyle,omitempty"`
 	Branch      string `json:"branch,omitempty"`
@@ -793,7 +879,8 @@ type CommitAs struct {
 func Status() View {
 	c, ok := Load()
 	if !ok {
-		return View{Keys: true, Agents: true, Library: true, Skills: true, MCP: true, Memory: true, Providers: true, Settings: true, Profiles: true, CommitDefault: commitDefault}
+		return View{Keys: true, Agents: true, Library: true, Skills: true, MCP: true, Memory: true, Providers: true, Settings: true, Profiles: true, CommitDefault: commitDefault,
+			Drive: GDriveAvailable()}
 	}
 	st := loadState()
 	v := View{On: true, URL: c.URL, User: c.User, PasswordSet: c.Password != "", PassphraseSet: c.Passphrase != "",
@@ -802,7 +889,7 @@ func Status() View {
 		Providers: c.syncs("providers"), Settings: c.syncs("settings"), Profiles: c.syncs("profiles"),
 		Kind: strings.ToLower(c.Kind()), Endpoint: c.Endpoint, Region: c.Region, PathStyle: c.PathStyle, Branch: c.Branch,
 		GitName: c.GitName, GitEmail: c.GitEmail, CommitDefault: commitDefault,
-		Auto: int(c.auto() / time.Minute), FollowServer: c.FollowServer}
+		Auto: int(c.auto() / time.Minute), FollowServer: c.FollowServer, Drive: GDriveAvailable(), Account: GDriveAccount(c.URL)}
 	if st.Key == stateKey(c) {
 		v.Last = st.Last
 		v.Undo = st.Undo != "" && isFile(st.Undo)
@@ -830,18 +917,33 @@ func Status() View {
 	if c.Agents {
 		v.Own = ownFields(st)
 	}
+	v.Container, v.AccountKey = c.azureView()
 	if o := c.Other; o != nil {
 		v.Other = &OtherView{Kind: strings.ToLower(o.config().Kind()), URL: o.URL, User: o.User, PasswordSet: o.Password != "",
 			Endpoint: o.Endpoint, Region: o.Region, PathStyle: o.PathStyle, Branch: o.Branch, GitName: o.GitName, GitEmail: o.GitEmail}
+		v.Other.Container, v.Other.AccountKey = o.config().azureView()
 	}
 	for kind, s := range c.Servers {
 		if v.Servers == nil {
 			v.Servers = map[string]OtherView{}
 		}
-		v.Servers[kind] = OtherView{Kind: kind, URL: s.URL, User: s.User, PasswordSet: s.Password != "",
+		ov := OtherView{Kind: kind, URL: s.URL, User: s.User, PasswordSet: s.Password != "",
 			Endpoint: s.Endpoint, Region: s.Region, PathStyle: s.PathStyle, Branch: s.Branch, GitName: s.GitName, GitEmail: s.GitEmail}
+		ov.Container, ov.AccountKey = s.config().azureView()
+		v.Servers[kind] = ov
 	}
 	return v
+}
+
+// azureView is an Azure Blob setup's container address, as the Settings
+// form shows it, and whether its secret is the account's key; none for
+// another kind.
+func (c Config) azureView() (container string, accountKey bool) {
+	if !c.Azure() {
+		return "", false
+	}
+	_, key, _ := azureSecret(c.Password)
+	return c.AzureContainerURL(), key != nil
 }
 
 var commitDefault = CommitAs{DefaultCommitName, DefaultCommitEmail}
@@ -1116,7 +1218,8 @@ func collect(c Config) (backup.Bundle, error) {
 		s := settings.Load()
 		b.Settings = &s
 	}
-	// a provider kept on this computer (Provider.ThisDevice) never goes out
+	// a provider kept on this computer (Provider.OnThisDevice: marked so,
+	// or on its loopback) never goes out
 	b.Providers, b.Order = provider.SyncedOnly(b.Providers, b.Order)
 	if !c.Agents {
 		b.Agents = nil
@@ -1228,23 +1331,37 @@ func syncedProviders(ps []provider.Provider) []provider.Provider {
 	for i := range ps {
 		ps[i].KeepLogin, ps[i].KeepLoginAs, ps[i].SwitchOnly, ps[i].RestartApp = false, "", false, false
 		ps[i].KeepSelf, ps[i].AutoSwitch, ps[i].AutoSwitchSet = false, false, false
+		ps[i].Isolated = false
 	}
 	return ps
 }
 
-// unset says whether b holds nothing of its own in part p: no provider
-// or routing group, settings as a new magpie has them, no profile, a
-// library with nothing in it. A computer joining a folder whose file's
-// part is unset is joining a folder whose first writer had none of that
-// part, not one where it was removed (#5642): a part is said unset only
-// when nothing a user made is in it, so a part with anything in it is
-// merged as before. The agents' part is never unset: it holds the models
-// every installed agent reads as it is now, set up or not.
+// unset says whether b holds nothing of its own in part p: no provider,
+// routing group, proxy, search API or plugin, settings as a new magpie
+// has them with no gateway key or account group, no profile, a library
+// with nothing in it (libraryUnset). A computer joining a folder whose
+// file's part is unset is joining a folder whose first writer had none
+// of that part, not one where it was removed (#5642): a part is said
+// unset only when nothing a user made is in it, so a part with anything
+// in it is merged as before. Every kind of thing a part carries counts,
+// or a computer with only that kind (#8931: the library's environment
+// variables) loses it to an empty computer that synced first. The
+// agents' part is never unset: it holds the models every installed
+// agent reads as it is now, set up or not.
 func unset(b backup.Bundle, p string) bool {
 	switch p {
 	case "providers":
-		return len(b.Providers) == 0 && len(b.Groups) == 0 && (b.Proxies == nil || len(*b.Proxies) == 0)
+		// the providers' pictures and their order name providers: with
+		// none, nothing of them is left to keep
+		return len(b.Providers) == 0 && len(b.Groups) == 0 && (b.Proxies == nil || len(*b.Proxies) == 0) &&
+			(b.Searches == nil || len(*b.Searches) == 0) && (b.Plugins == nil || len(*b.Plugins) == 0)
 	case "settings":
+		if b.GatewayKeys != nil && slices.ContainsFunc(*b.GatewayKeys, func(k access.Key) bool { return !k.LAN }) {
+			return false // the LAN key is each computer's own default one
+		}
+		if b.AccountGroups != nil && len(*b.AccountGroups) > 0 {
+			return false
+		}
 		var s settings.Settings
 		if b.Settings != nil {
 			s = *b.Settings
@@ -1258,27 +1375,48 @@ func unset(b backup.Bundle, p string) bool {
 	case "profiles":
 		return len(b.Profiles) == 0
 	case "library":
-		l := b.Library
-		if l == nil {
+		if b.Library == nil {
 			return false // from a magpie before the library went: handled apart
 		}
-		for _, t := range l.Texts {
-			if strings.TrimSpace(t) != "" {
-				return false
-			}
-		}
-		for _, t := range l.Extra {
-			if strings.TrimSpace(t) != "" {
-				return false
-			}
-		}
-		return len(l.MCP) == 0 && len(l.Skills) == 0 &&
-			(l.Subagents == nil || len(*l.Subagents) == 0) && (l.Commands == nil || len(*l.Commands) == 0) && (l.Rules == nil || len(*l.Rules) == 0) && (l.Hooks == nil || len(*l.Hooks) == 0) &&
-			(l.Bili == nil || strings.TrimSpace(*l.Bili) == "") && l.ClaudePlugins == nil && (l.Plugins == nil || len(*l.Plugins) == 0)
+		return libraryUnset(b.Library)
 	case agentFilesPart:
 		return b.AgentFiles == nil || !slices.ContainsFunc(*b.AgentFiles, func(f library.AgentFile) bool { return len(f.Keys) > 0 })
 	}
 	return false
+}
+
+// libraryUnset says whether l has nothing the user put in it: no text,
+// server, skill, skill group, subagent, command, rule, hook, environment
+// variable, plugin, Claude plugin or billion-context file, memory left on
+// and no set of instructions but the default one. What is left out holds
+// nothing without those (the servers' icons, which agents the text goes
+// to) or says how the bundle was made (NoAgents, Without).
+// TestLibraryUnsetCountsEveryField fails on a field of library.Bundle
+// added without being counted here or said to hold nothing of its own.
+func libraryUnset(l *library.Bundle) bool {
+	blank := func(m map[string]string) bool {
+		for _, t := range m {
+			if strings.TrimSpace(t) != "" {
+				return false
+			}
+		}
+		return true
+	}
+	in := l.Instructions
+	return blank(l.Texts) && blank(l.Extra) && !in.NoMemory &&
+		!slices.ContainsFunc(in.Sets, func(s library.InstrSet) bool { return s.ID != "" && s.ID != "default" || s.Name != "" || s.File != "" }) &&
+		len(l.MCP) == 0 && len(l.Skills) == 0 && lenOf(l.SkillGroups) == 0 &&
+		lenOf(l.Subagents) == 0 && lenOf(l.Commands) == 0 && lenOf(l.Rules) == 0 && lenOf(l.Hooks) == 0 &&
+		lenOf(l.Env) == 0 && lenOf(l.Plugins) == 0 &&
+		(l.Bili == nil || strings.TrimSpace(*l.Bili) == "") && l.ClaudePlugins == nil
+}
+
+// lenOf is how many s holds, none when it is nil.
+func lenOf[T any](s *[]T) int {
+	if s == nil {
+		return 0
+	}
+	return len(*s)
 }
 
 func orEmpty[V any](m map[string]V) map[string]V {
@@ -1438,6 +1576,17 @@ func changed(part string, keys bool) time.Time {
 		}
 	}
 	return t
+}
+
+// bringBack is bring for a copy kept on this computer, as an undo puts it
+// back: the providers' and groups' orders as the copy had them, none too
+// (ManTouMT, #9123). bring keeps the order here where another computer's
+// says none, which from a copy of this one's is the order never arranged.
+func bringBack(kept backup.Bundle, part string, own map[string]bool) error {
+	if err := bring(kept, part, own); err != nil || part != "providers" {
+		return err
+	}
+	return errors.Join(provider.PutBackOrder(kept.Order), provider.PutBackGroupOrder(kept.GroupOrder))
 }
 
 // bring puts the server's part in here: providers and profiles mirrored,
@@ -1706,6 +1855,15 @@ func syncOnce(ctx context.Context, c Config, st *state, pv *Plan) error {
 	libOff := c.libOff()
 	moved := !slices.Equal(kept, st.Here) || st.Settings != c.ProviderSettingsHere || !slices.Equal(libOff, st.LibHere)
 	keep, afterW := withLib(withSettings(withHere(own, kept), c.ProviderSettingsHere), libOff), withLib(withSettings(withHere(after, kept), c.ProviderSettingsHere), libOff)
+	if c.syncs("providers") {
+		// the providers kept here: the server's copies of them go up as
+		// they were, never without them (keepTheirsOfHere)
+		ids, err := provider.KeptHere()
+		if err != nil {
+			return err
+		}
+		keep = withProviders(keep, ids)
+	}
 	L := hashesOwn(local, prev)
 	// parts left out at the last sync and synced now: joined again
 	var rejoin []string

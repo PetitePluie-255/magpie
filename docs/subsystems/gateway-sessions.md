@@ -62,6 +62,26 @@ it came. Verification: `TestQoderRequestsFindTheirSession`,
 `TestQoderSessionThroughGateway`, on qodercli 1.1.82's own requests and files
 (`testdata/qoder-1.1.82`).
 
+Claude Code names its session in the Messages body as well, in
+`metadata.user_id`: 2.x as a JSON string
+(`{"device_id":…,"account_uuid":…,"session_id":"<uuid>"}`, 2.1.316 with
+`parent_session_id` and `CLAUDE_CODE_EXTRA_METADATA`'s members beside them),
+1.x as `user_<hash>_account_<uuid or nothing>_session_<uuid>`, which was its
+only session (1.0.100 sends no session header). A client speaking for Claude
+Code may send the body without the header (gakiclin1 on X). For a Messages
+request (and count_tokens) whose headers name no native session,
+`claudeBodySession` ([`claude_user_session.go`](../../internal/gateway/claude_user_session.go))
+puts the JSON form's `session_id`, else the older form's part after
+`_session_`, in magpie's own `X-Magpie-Claude-Session`, the last of the
+native session headers, and in the caller passed to a remote magpie, before
+`keySessions` counts it and before a clone is told. So it is recorded,
+routed, held by affinity and sent as the conversation id (plugins, Kilo,
+Zen, Mistral) as Claude Code's header is. Every agent's header still wins,
+`X-Magpie-Session` still overrides it, the body goes on unchanged, and as an
+`X-Magpie-` header it never reaches a vendor. A key-limit refusal, written
+before the body is read, has no session. Verification: `TestClaudeUserSession`,
+`TestClaudeBodySessionScope`, `TestClaudeUserSessionThroughGateway`.
+
 DSH names its session in `x-deepseek-harness-session-id`, read the same way
 after the others, and marks a request that compacts its context with
 `x-deepseek-harness-compact` (#2505). `callKind` records such a call as
@@ -333,13 +353,31 @@ The row's Set price… and Clear usage… act on the router, which its calls
 were made and are priced under. `/api/model-speeds` sums the picks back
 into the router's ref, the one an agent's picker offers. Only the summary
 changes: picked.go is in neither `rowSource` nor `logSource`, so no row or
-log cache is made again. The Requests page still splits and filters by
-the model asked (its keys are rows' code); its search finds the served
-name, and a request's detail shows it. Verification:
+log cache is made again.
+
+The Requests page's Model speed table ranks the picks apart too:
+`speedRank.add` (speed_rank.go, in neither list) keys a router's call
+`router → picked` (`rankedModel`), and `ModelSpeed` gives the pick as
+Model and the router as `asked`, in the Models view and at each provider.
+usageapi names such a row as the Models list does, `auto → <model>`. Its
+Check… checks the router, the model a check can ask for, and the router's
+check shows on each of its picks. The counts are kept in page-v1.json,
+so the change raised `settledCountVersion` to 12: each user's settled
+page cells are counted once again on the first start, not the row or log
+caches. The chart's Split by (model, model · provider), its filter and
+the agents' models still go by the model asked: their keys are made in
+request_cells.go, ledger.go and request_page.go, which are rows' and log
+blocks' code, so splitting them would rebuild every user's
+requests-v1.bin and log index on upgrade. The Requests page's search
+finds the served name, and a request's detail shows it. Usage › Sessions
+lists a session's models by the model asked. Verification:
 `TestModelsCountARoutersCallsByTheModelItPicked`, `TestPicked`,
 `TestGroupAskedIsTheRouter`, `TestDirectCountsARoutersCallsByTheModelItPicked`,
 `TestModelsNameTheRouterAndTheModelItPicked`,
-`TestModelSpeedsSumARoutersPicks`, `usage-picked-model.test.cjs`.
+`TestModelSpeedsSumARoutersPicks`, `TestModelSpeedRankByTheModelARouterPicked`,
+`TestSpeedsNameTheRouterAndTheModelItPicked`,
+`TestNexusAutoSpeedsByTheModelItPicked`, `TestSettledCountedAsVersioned`,
+`usage-picked-model.test.cjs`, `usage-speed-picked.test.cjs`.
 
 Claude Code's sessions are read from every folder it is run in
 (`appdir.ClaudeHomes`, `sessions.ClaudeDirs`): `$CLAUDE_CONFIG_DIR` or
@@ -375,6 +413,101 @@ capabilities to a gateway row. Verification: `TestDesktopSessionTitles`,
 `TestDesktopSessionTitleIdentity`, `TestDesktopSessionTitleHandles`,
 `TestDesktopSessionTitleInStats`, `TestDesktopTitlesReadOncePerList`,
 `TestDesktopSessionTitlesOnPages`.
+
+Orca (stablyai/orca, read at v1.4.304) runs the user's own Claude Code,
+Codex and Antigravity CLIs, but keeps its own record of every chat. The name the user sees
+there is the row's `conversationName` in `agent-session-domain.db`, at the
+root of Orca's Electron userData folder: appData's `orca`, in lower case,
+since its package.json is named `orca` and sets no productName
+(`%APPDATA%\orca` on Windows, `~/Library/Application Support/orca` on
+macOS, `$XDG_CONFIG_HOME/orca` or `~/.config/orca` elsewhere; Orca's CLI's
+`getPlatformUserDataPath` says the same). [`orcaTitlesFor`](../../internal/sessions/orca_titles.go)
+reads that store: `agent_session_records.record_json` holds the whole chat
+record, and its generated `adopted_native_id` is the last provider
+handle's native id, so a row is found by the Claude Code session UUID,
+Codex thread id or agy conversation id the client sent (an Antigravity
+chat's record is provider `antigravity`, read as agy's). A chat the user forgot in Orca (a
+`journal.forgotten-chat:<session_id>` key in `agent_session_store_meta`)
+is left out, as Orca's own reader leaves it out.
+
+Which name wins (`orcaName.over`): a name the user gave in Orca
+(`conversationNameSource: "user"`) comes first; then a name the user gave
+the session in the CLI (Claude Code's custom-title, Codex's
+`session_index.jsonl` thread name); then a name Orca made; then the CLI's
+own title and the first prompt. Orca sends its user's renames to the CLI
+too (a Claude Code `/rename` becomes Orca's user name; an Orca rename goes
+to Codex as `thread/name/set`), and its generated names never replace a
+user's, so a name Orca made never hides one the user gave. Between two rows
+for one native id, a user name wins, else the newer `updatedAt`
+(milliseconds). The name is normalized as Orca normalizes it (unrenderable
+runs one space, blank names none, cut at 200 UTF-16 code units).
+
+The store is opened through [`sqlitedb.OpenReadOnly`](../../internal/sqlitedb/readonly.go):
+immutable with no write-ahead log, read-only in place while Orca runs (so
+its log is read too, as any reader of the app's does), or from a private
+copy when a log has no index. Nothing is written in Orca's folder. The
+names stand for two seconds (`orcaTitlesHeld`) and are read again only when
+the store's or its log's size and time changed: two stats a poll, and a
+read of about 90 ms for 5,000 records of 4 KB each on mote under load. A
+store that can't be read leaves the last names standing (unknown, not
+untitled), one gone takes its names with it, and one without
+`agent_session_records` yet names none. Another path never inherits a
+store's names.
+
+The read is behind the same session consent as the CLIs: each lookup
+asks `Reads` for Claude Code, Codex and agy now, the store is read for
+the allowed ones only, and the names of an agent turned off are dropped at
+once, even while the store can't be read. Native rows take the name in
+`assembleListed`, so the Sessions page, stats summaries and `Get`/`Find`
+show it. A rename in Orca changes none of the session's files, so the
+kept listing (`keptList`) and kept ranges (`keptStats`) hold the
+generation of Orca's names (`orcaNamesGen`), which moves only when a name
+does: a turn Orca writes to its journal reads the store again but keeps
+both. Gateway-only rows take the name in `desktopExternalTitles`
+([`external.go`](../../internal/sessions/external.go)), before the
+recorded first prompt. Routing's `/api/gateway/session-titles` (`Titles`)
+names a chat whose CLI transcript is gone. [`CodexNames`](../../internal/sessions/codex_titles.go)
+is Codex's thread names with Orca's put in by the same order, and reads no
+session file: Routing's trace payload, its name refresh, the name-only API
+and the Usage Context page use it where they used `CodexTitles`. None of
+these grants resume or transcript capabilities. Verification:
+`TestOrcaTitlesNameItsChats`, `TestOrcaNameOver`,
+`TestOrcaTitlesReadARunningStore`, `TestOrcaTitlesWithoutAStore`,
+`TestOrcaTitleName`, `TestOrcaTitleNamesTheSessions`,
+`TestOrcaTitleWithoutTheCLIFile`, `TestOrcaTitlesRespectTheAgentRead`,
+`TestOrcaTitlesPathIsolationAndLastGood`, `TestOrcaTitlesNameGatewaySessions`,
+`TestCodexNamesWithOrca`, `TestOrcaTitleDBPath`; the API's two Codex name
+paths are held by `TestSessionTitlesPreferOrcaForCodex` in
+[`session_names_test.go`](../../internal/gui/session_names_test.go).
+
+Orca's own CLI homes are a source of sessions too
+([`orca_homes.go`](../../internal/sessions/orca_homes.go), Orca read at
+e7394f64; lyj1115 on X asked for Orca's bot chats that never went through
+the gateway). On the system's account Orca's chats and its Slack, Linear
+and GitHub bots (cwd `~/.orca/bots/<folder>`) write in `~/.codex` and
+`~/.claude`, read already. On an account signed in in Orca they write in
+its userData folder: Codex in `codex-accounts/<account>/home` and the
+mirror Orca makes of the selected one, `codex-runtime-home/home`; Claude
+Code in `claude-profiles/<account>/home`. `listCodexFiles` takes those
+homes' rollouts after the user's own and Cindy's, and `claudeFiles`,
+`claudeOwnFiles` (`FindOne`) and `traceLineFiles` take the profiles'
+transcripts after the user's folders. With history shared across accounts
+(Orca's default) an account home's `sessions`, `archived_sessions` and
+`projects` are links to the user's own folders; `orcaOwnFolder` skips a
+folder that `os.SameFile` finds is one of them, so nothing is read twice.
+The mirror holds a hard link of every rollout the user has
+(`linkCodexSessionFile`); `orcaCopies` drops one whose name, size and time
+match a listed rollout of the user's, from the listing alone, with no stat
+or read per file, and leaves a copy that differs to `distinctCodexFiles`.
+Each home's list is kept by `sameAsKept`, so an unchanged home costs its
+walk and no parse. The sessions stay Codex's and Claude Code's (no `App`),
+as the gateway counts Orca's Codex turns as Codex's (`codexForHost`), take
+Orca's names as above, and are read only: no delete, and no resume, which
+would need Orca's home. They follow the same consent as each CLI, and
+their folders are in `Found` and `Dirs`. Nothing is written in Orca's
+folder. Not read: Orca's own journal (`agent-session-journal.db`), which
+holds a chat that never got a CLI transcript. Verification:
+`TestOrcaHomesSessions`, `TestOrcaHomesFollowConsent`.
 
 A ZCode request names its session without the `sess_` prefix ZCode's
 database gives it, so `Titles` looks a `zcode:` key up under both and
@@ -606,7 +739,9 @@ that take a session already listed (`TranscriptOf`, `ContentOf`,
 return `ErrNotRead`, so a cache from before a switch was turned off is
 read no further. So the Sessions page and list, stats, the overview, the
 call and trace indexes, Usage's agent-file calls and the Codex and Pi
-title readers all go through it.
+title readers all go through it. Orca's names are behind the same
+consent: each lookup asks it for Claude Code and Codex, and drops the
+names of one turned off.
 
 `SettleReads` decides once, for an install with no `SessionReads`: one
 that kept a sessions cache (`sessions.json`) or a call cache
@@ -690,7 +825,51 @@ computers' agents that use this gateway, and Settings › Privacy leaves
 requests name one in a header (`sessionOf`: `X-Magpie-Session`, or the
 agent's own, `sessionHeaders`), under the agent its User-Agent names
 (`usage.AgentOf`, magpie's agents and plugins' agents; another client by
-its product name).
+its product name; one with no User-Agent or a library's or browser's by
+the name of the gateway key the user made for it, the app's own name in
+OpenRouter's attribution headers (`X-Title` or `X-OpenRouter-Title`, else
+the site in `HTTP-Referer`, `appHeaderOf`; not a library's, which a
+routing rule may name), the Electron
+app its User-Agent names, its web page's site, the browser extension its
+Origin names (`extension-` and its id's first 8 characters), or, for a
+caller on this computer, the installed app whose process holds the
+connection, `unnamedClient` in
+[`client_unnamed.go`](../../internal/gateway/client_unnamed.go), else
+`other`). The SDKs' `X-Stainless-*` headers name no app and aren't read.
+That last one (`processApp` in
+[`client_process.go`](../../internal/gateway/client_process.go)) also
+names a library's User-Agent (`python-httpx`, `node`) unless the user
+named that library in a setting or a routing rule (`userNames`): the
+server's `ConnContext` (`callerConn`) marks a loopback connection, and
+its first request that needs a name finds the process that dialled it
+(`proc.ConnOwner`: libproc on macOS, `lsof` without cgo, `/proc` on
+Linux, `GetExtendedTcpTable` on Windows) and that process's app
+(`clientapp.Of`, walking past runtimes and launchers to the responsible
+or parent process, never past magpie or a forwarder): the `.app` bundle
+on macOS, the desktop entry that starts it on Linux, the Start menu
+shortcut that points at it on Windows, else its version information. The
+answer is kept for the connection and the process; a failed lookup names
+nothing, so the caller stays what the headers made it (TJHHHH on
+Discord; `TestProcessNamesALocalCaller`, `TestInstalledAppNamesItsCalls`,
+`TestProcessLeavesWhatItCantName`). Only calls made after this are named
+so; the ledger isn't rewritten.
+Such a client, and `other` itself (every caller magpie couldn't tell
+apart), is drawn by the name and icon the user gave it
+from a request's details on the Requests page (*Rename…*,
+`settings.ClientLooks`, set by `POST /api/usage/arrange` `{look}`,
+`lookClient`): Usage and Requests through `usageapi.Clients`, Sessions
+through `looksAll`, Routing through its `agentOf`. Only the drawing
+changes: the ledger, routing rules, keys and caps go on by the client's
+own name (a renamed `other` is still `other` there), a client magpie
+knows as an agent is never given one
+(`namedClients` leaves it out), and the setting stays on this computer
+(`KeepOwn`), as its icon files do (`pruneIcons` keeps them; TJHHHH on
+Discord; `TestClientLooksNameUnknownClients`, `usage-client-look.test.cjs`).
+A client named by its app is drawn by the name and icon the system shows
+that app by (`clientapp.Remember` into `client-apps.json` beside the
+settings; an unreadable file is left alone), until the user gives one:
+each field the user set wins (`namedClients`;
+`TestFoundAppIsTheClientsLook`, `TestPruneIconsKeepsClientIcons`).
 The stats' `keys` name these sessions too (`MergeExternalStats`), since
 Usage › Sessions lists only the keys it is given (linkaww on Discord: a
 Docker magpie in gateway mode listed almost none;
@@ -709,6 +888,11 @@ you is left out (`/api/tune` says `gateway: true`, and Use and Undo are
 refused): it replays this computer's agent files, so it said Claude Code
 made 0 requests (`TestTuneInGatewayModeIsLeftOut`,
 `context-tune-gateway.test.cjs`).
+What other computers' requests said is not shown in gateway mode unless
+the admin turned Show request content on there (`ShowRequestText`;
+TuChuan9527 on X): the gateway keeps no call's bodies, and the masking
+records keep no text ([GUI shell](gui-shell.md), `HidesRequestText`).
+Recording their conversations stays its own choice, with its confirm.
 The app's windows are never in gateway mode. Tests:
 `TestGatewayModeListsNoOwnSessions`, `gateway-mode-sessions.test.cjs`.
 
@@ -762,6 +946,40 @@ read. `linesFile` is false for Devin, since a database row is no file to
 prefilter; the said index reads a changed session whole. No resume command
 or delete. Tests: `TestDevinSessions`, `TestDevinTranscript`,
 `TestDevinSearch`.
+
+MiniMax Code's sessions (zyh6036 on X: with MiniMax Code Desktop
+connected, neither the agent nor its sessions showed;
+[`minimax.go`](../../internal/sessions/minimax.go)) are its desktop app's
+and its CLI's, which run the same runtime on one data folder
+(`MiniMaxDir`): each `v2/sessions/<yyyy>/<mm>/<dd>/<time>-session_<base64
+id>/messages.jsonl`, the folder Usage reads its calls from. A compaction
+saves the history it replaces whole as
+`snapshots/g<generation>--<compaction id>.jsonl` and starts
+`messages.jsonl` again at the summary, so a session is read whole, its
+snapshots oldest first and then `messages.jsonl`, a message counted once
+by its `message_id`; the listed size and time take the snapshots in, so a
+compaction reads it again. An assistant message's `usage` counts with its
+model, calls through magpie's entry included; a user message's prompt is
+its text at `canonicalTextRange` (UTF-16 offsets; the rest is a system
+reminder). The title and folder are the `title` and `workspace_dir` of the
+session's row in `v2/sqlite/runtime-state.sqlite`
+(`local_runtime_sessions`), read only and again when the database or its
+WAL changes; a session with no row is titled by its first prompt. Its
+requests name the same id in `x-mavis-session-id` (one of
+`sessionHeaders`), so the gateway's record of them is the listed session's
+(`GatewayKeys`). Its conversation (`minimaxTranscript`, which memory
+learning reads too) is read the same way, snapshots then `messages.jsonl`:
+each prompt as typed, a compaction's summary as context, replies and tool
+calls as Pi's (`piParts`, the same message format), and the runtime's
+hidden `custom` reminders left out. A subagent's session is a session of
+its own, the compaction summary's call is in no file, and there is no
+resume command or delete. Tests: `TestMiniMaxCodeSessions`,
+`TestMiniMaxCodeCounts`, `TestMiniMaxCodeTranscript`,
+`TestMiniMaxCodeSnapshotsReread`,
+`TestMiniMaxCodeSessionsNeedConsent` (@minimax-ai/code 0.8.8's own files
+from a sandbox, `testdata/minimax-compacted`, and the database's own
+CREATE statement), `TestMiniMaxCodeNamesItsSession` (its recorded request
+headers).
 
 CatPaw's sessions (KenyonCode on X,
 [`catpaw.go`](../../internal/sessions/catpaw.go)) are the conversations
@@ -1094,12 +1312,25 @@ in them, for the Sessions page's filter. The query is lowered and its spaces
 made one (`sessions.NeedleOf`); under 2 runes it searches nothing. Native
 sessions of an agent whose files are read (`HasTranscript`) are read from their
 own file (`SearchSession`), first through a byte prefilter (`mayHold`: the
-query's longest word, ASCII case folded without a copy, in 1 MiB chunks;
+query's longest word, in pieces between what a URL may escape (`rawWords`:
+`api.example.com/v1` is `api.example.com` and `v1`), ASCII case folded
+without a copy, in 1 MiB chunks;
 skipped for zstd files, for queries JSON may escape, and for a session whose
 path isn't the file its conversation is in, `linesFile`: an OpenCode session's
 info file or database, a Cursor chat's SQLite store, whose newest pages sit in
 its `-wal`; `search_db_test.go`), then decoded only to
-the first match in what the user or the model said. Of a Claude or Codex file
+the first match in what the user or the model said, else in a tool's call or
+answer. A query of several words matches a part holding every one of them,
+anywhere in it; words in double quotes must be side by side as typed
+(`needleTerms`, `matchIn`; `client.js`'s `termsOf` marks the same words).
+Before, the query was one phrase, so "alpha beta" missed "alpha 和 beta"
+(cryingLiu on X). A part with URL escapes is also matched with them undone
+(`matchText`, `urlUnescaped`; `client.js`'s `holds`), so `api.example.com`
+finds `%2Fapi.example.com` (lucgry on Discord); a run of escapes that makes
+no character is left as it is. A word typed with letters that aren't
+ASCII is not found where a URL holds it escaped: the prefilter looks for
+it as typed. The match shown runs from the first word to the last
+when they are within 80 runes, else is the first word. Of a Claude or Codex file
 only the lines holding every word of the query are decoded (`readTranscriptOf`,
 a part being one line's); Pi's tree is read whole. Without that, one 1.3 GB
 Claude session took the whole 8 seconds; with it, all 58 of the owner's (3 GB)
@@ -1128,9 +1359,15 @@ for the line filter), `TestContainsFold`, `TestMayHoldSkipsAFileWithoutTheWords`
 The same search over every agent at once (cryingLiu on X) can't read the
 files each query: this computer's Claude Code history alone is 29 GB in
 7,390 files. `sessions.SearchSaid` asks an index of the words said in them,
-`said-v1.db` beside `sessions.json`: an SQLite FTS5 table with no text kept,
+`said-v3.db` beside `sessions.json`: an SQLite FTS5 table with no text kept,
 only which words are in which session (`content=''`, `detail='none'`; the
-user's and the model's text, about 1% of the bytes). It is made the first
+user's and the model's text, and each tool's call and answer, `indexed`,
+each also with its URL escapes undone). `said-v1.db` held the text alone,
+so a domain or a word only a command or its output had was found by
+nothing (cryingLiu on X); `said-v2.db` held the words as written, so
+`%2Fapi.example.com` was `2fapi` and `api` didn't find it (lucgry on
+Discord). Both are deleted when `said-v3.db` is opened (`saidOld`) and the
+new one is made again. It is made the first
 time a search asks, in the background, the newest sessions first, from the
 sessions `sessions.json` already lists (`saidSessions`), and brought up to
 date by the next search more than 10 s on (`saidStale`): a Claude Code or
@@ -1146,14 +1383,28 @@ the MCP server reads an empty first answer as "no session says it". Words are le
 two characters side by side (`saidWords`, `saidTerms`). The index only says
 which sessions are worth reading: those are read newest first with
 `SearchSession` for the hit and the words round it, to `limit` hits.
+`SaidFound.Cut` says there may be more, and `Slow` that the reads ran out
+of time; `SaidText` then names the most one search gives (`TextHow.Most`)
+and how to narrow it (`TextHow.Narrow`), and never says to ask for a
+higher limit at that most or out of time.
+An agent is asked for by its id or any name it goes by, in any case, its
+spaces and dashes left out (`sessions.AgentOf`, names from
+`agent.All()` through `AgentNames`): `Codex`, `claude code`. One it doesn't
+know is an error naming the agents with sessions here, where an agent
+typed as `Codex` used to find nothing and say nothing said the words.
 An agent magpie may not read (`Reads`, Settings › Sessions and gateway
 mode) is left out of every answer at once and out of the index on its next
 update; turning gateway mode on or off closes the index (`Reset` →
 `ForgetSaid`, which stops a refresh running at the next session).
 
-- `GET /api/sessions/said?q=&agent=&limit=` is the Sessions page's: under
-  the agent's own list, the sessions of other agents that said the words
-  (Other agents), asked again every 3 s while the index is still reading.
+- `GET /api/sessions/said?q=&agent=&not=&limit=` is the Sessions page's:
+  under the agent's own list, the sessions of other agents that said the
+  words (Other agents), asked again every 3 s while the index is still
+  reading. The page asks with `not=` the agent shown, whose sessions the
+  search leaves out before `limit` counts. The page used to ask for every
+  agent's and leave the shown agent's out of the answer, so 30 newer Codex
+  hits took the whole limit and the Codex page showed no older Claude Code
+  session (cryingLiu on X).
   The page asks nothing in gateway mode.
 - `GET /api/sessions/transcript?…&find=` reads the conversation from a few
   messages before the first part that says the words (`TranscriptAt`,
@@ -1163,11 +1414,20 @@ update; turning gateway mode on or off closes the index (`Reset` →
   the browser has it, and the sheet, never the page, scrolled to it once.
 - The `magpie-sessions` MCP server (`SessionsMCPPath`,
   `/mcp/magpie/sessions`, [`sessions_mcp.go`](../../internal/gateway/sessions_mcp.go))
-  gives an agent `search_sessions(query, agent?, limit)` and
+  gives an agent `search_sessions(query, agent?, days?, limit)` (at most
+  50 hits) and
   `read_session(session, find?, from?, max_chars?, full?)`, as text: each hit's
   `agent:id`, title, folder, time and the words round it; a read numbers
   each message, shortens tool calls and answers, leaves thinking out, and
-  says how to go on (`from=`). Like Magpie Memory it answers the agents on
+  says how to go on (`from=`). A read with `find` shows the part holding
+  the words first: whole when it fits, else the words with what fits of
+  the part round them (`hitText`, `hitWindow`), then the messages before
+  it that fit `max_chars`. Before, it read from a few messages before the
+  words and was cut at `max_chars` before reaching them. A `find` no part
+  holds is an error (`ErrNotSaid`) naming `from=0`, where it gave the
+  session's start as if the words were there. `ReadTranscript` (`--json`)
+  holds the found part the same way, cut round the words when it is past
+  `partMax`. Like Magpie Memory it answers the agents on
   this computer alone, never another computer's key or a web page. The
   Library offers it as opt-in, run as `magpie mcp sessions`
   (`browsermcp.RunSessions`).
@@ -1176,10 +1436,15 @@ Implementation: [`internal/sessions/said_index.go`](../../internal/sessions/said
 `TranscriptAt` in [`transcript.go`](../../internal/sessions/transcript.go),
 the `said` route in [`sessions_manage.go`](../../internal/gui/sessions_manage.go).
 Verification: `TestSearchSaid*` (`TestSearchSaidReadsAGrownFileFromWhereItEnded`,
-`TestSearchSaidLeavesOutAgentsNotRead`), `TestSaidWords`, `TestSaidTerms`,
-`TestTranscriptAtStartsBeforeTheHit`, `TestSessionsMCP*`,
+`TestSearchSaidLeavesOutAgentsNotRead`, `TestSearchSaidLeavesOutNotBeforeTheLimit`),
+`TestSaidRouteLeavesOutNotBeforeTheLimit`, `TestSaidWords`, `TestSaidTerms`,
+`TestSearchFindsWordsInsideURLEscapes`, `TestSaidIndexTakesTheOldOneAway`,
+`TestTranscriptAtStartsBeforeTheHit`, `TestSessionsMCP*`
+(`TestSessionsMCPFindsWhatCodexSaidAndRan`, a Codex rollout with Windows'
+line ends), `TestReadFind*`, `TestAgentOf`, `TestSaidTextAtTheMost`,
 `TestSessionsServerInDiscover`, `TestGatewayModeListsNoOwnSessions`;
-browser `sessions-said.test.cjs`, `library-sessions-mcp.test.cjs`.
+browser `sessions-said.test.cjs`, `sessions-said-others.test.cjs`,
+`library-sessions-mcp.test.cjs`.
 
 Verification: `TestGatewayConversation*` (`TestGatewayConversationNeedsTheClientsSession`
 and `TestGatewayConversationClientRequestPrefixedSession` for the two rules above), `TestGatewaySessionHistoryAndCalendar`,
@@ -1505,7 +1770,18 @@ too ("usage" and omp's "model_usage" entries, a compaction's, a branch
 summary's and a tool result's usage, on the model and provider in use);
 the provider `magpie` (or `dial`) is magpie's entry, a failed call has no
 usage, and a fork's copy of its parent's entries (written before its
-header) is the parent's. A Codex fork (/fork, a spawn_agent with the
+header) is the parent's. For Pi, Step Code and Raft's agents on Pi
+(`.pi-sessions`), a provider the user added by hand whose `baseUrl` in
+models.json is this machine's gateway, or a model whose own `baseUrl` is,
+is the gateway's too, and its calls are left out (`piGatewayCall`,
+`piModelsGateway`, `gatewayBase`; #7193): Pi's models.json for Pi and
+Raft on Pi, Step Code's for Step Code, read once for a session's read.
+The parse versions of pi, raft and stepcode were not raised for it,
+since that re-keys usage's requests-v1.bin for every user: calls already
+read keep what was read then, and calls written later are read by this
+rule.
+Raft's built-in runtime, a file in WSL, Cindy's Pi and omp read none.
+Verification: `TestPiHandAddedGatewayProvider`. A Codex fork (/fork, a spawn_agent with the
 parent's context) writes every line of its parent's rollout into its own
 first, token_count events included, stamped at the fork's time; its
 session_meta names the parent (`forked_from_id`), and a checkpoint the
@@ -1543,7 +1819,9 @@ no pointer to the original, and is still counted twice (#5072).
 The other agents the Sessions page reads (Cline,
 Qoder, Grok, Droid, Cursor, Hermes, Alma) have no reader yet (#1607). The
 Context page reads the gateway's own traces, so it shows none of these
-calls. Verification: `TestMiniMaxCodeCalls`, `TestKimiCode*` (the
+calls. Verification: `TestMiniMaxCodeCalls`,
+`TestMiniMaxCodeCallsInSnapshots` (a call before a compaction is in
+`snapshots/` only), `TestKimiCode*` (the
 reporter's real wire files), `TestCodeBuddyCalls`, `TestWorkBuddyCalls*`,
 `TestPiCalls*` (Pi 1.1.0's and omp 18.9.1's own files) and
 `TestWSLSessionsListed`.
@@ -1606,6 +1884,35 @@ reads each from that transcript. They are read only and offer no resume,
 since plain `agy --conversation` would open agy's own account rather than
 the isolated one Cindy selected. A sibling Cindy plugin's agy-shaped folder
 is not read.
+Orca (read at f580700b) runs `agy acp --gemini-dir <home> --app-data-dir
+<slot>` for each of its Antigravity chats, so each chat has an agy data
+folder of its own under Orca's userData folder: `agy-sessions/<slot>`, the
+slot the first 32 hex digits of the sha256 of Orca's chat id
+(`antigravitySessionSlotDir`, `nativeChatScratchFolderName`), or on
+Windows, when the userData folder is on another drive than the home,
+`<home>/sessions/<slot>` (`resolveAntigravitySessionSlot`); the home is
+`~/.gemini` for a Google chat. Orca moves a conversation into the slot of
+the chat that resumes it, and finalizes copies and forks into the
+canonical folder: `~/.gemini/antigravity-cli` (agy's own) for a Google
+chat, `antigravity-agy-chat/antigravity-acp` under userData for any other
+sign-in, and `antigravity-chat/antigravity-acp` for the server Orca ran
+before. `orcaAgyDirs` ([`orca_homes.go`](../../internal/sessions/orca_homes.go))
+lists those of them with a `brain` or `conversations` folder, and
+`agySources` reads them as Cindy's are (sessions, call sources, `Found`,
+Memory's conversation reader), read only and with no resume, but as
+Antigravity CLI's own (no `App`) and by agy's own conversation ids, which
+Orca's records name: Orca's name for one comes from its store as for
+Claude Code and Codex. `Dirs` names `agy-sessions` once, not each chat's
+slot. agy's chunked transcripts (`logs/chunks/transcript_full/*.jsonl`,
+which Orca's own reader also reads) are not read here or anywhere else in
+magpie: such a conversation is listed from its summaries row alone.
+Verification: `TestOrcaAgySessions`, `TestOrcaAgyDirsOnEachSystem`.
+agy's calls and discovery also include the default ACP server's
+`~/.gemini/antigravity-acp` folder, beside the CLI's folder
+(`agyCallOnlyDirs`, [`calls_agy.go`](../../internal/sessions/calls_agy.go);
+#8355, `TestAgyCallsInDefaultFolders`, using agy 1.5.10's ACP output).
+This folder is a call source alone: resuming with `agy --conversation`
+would look in the CLI's folder.
 agy's calls are also read from the profile T3 Code gives each of its
 Antigravity instances (`t3AgyDirs`): T3 Code runs `agy acp --gemini-dir
 <profile> --app-data-dir antigravity-acp` on the instance's own Google
@@ -1657,9 +1964,13 @@ the vendor's response id its step names (`antigravityCallID`), in
 whichever conversation's database it is: a subagent's call is written in
 its database and its parent's, and was counted once for each
 (Taytay_19891213 on X). A step with no response id counts by its
-conversation and step. Only Usage's call reads are deduplicated this way;
-the Sessions page's per-conversation totals still hold the shared call in
-both. Insiders session ids
+conversation and step. The Sessions page, its stats and one session's
+read count the shared call in the same conversation as Usage does, the
+earliest database by modification time, then path: each parse keeps its
+response ids and their usage (`StateMore.AntigravityCalls`), and
+`antigravityUsage` gives a later database's listing a copy with the
+shared calls taken out, leaving the cached parse whole (#7980).
+Insiders session ids
 have an `insiders-` prefix in magpie, leaving stable ids unchanged and
 keeping equal UUIDs in the two stores from sharing a session or call id.
 The files themselves are not renamed. Sessions stay read-only with no
@@ -1677,7 +1988,9 @@ Verification: `TestAntigravityInsidersSessions` covers Insiders alone,
 both stores with the same UUID, per-model tokens, call ids, summary refresh
 and turning the existing reading choice off, using #2190's real step bytes.
 `TestAntigravityAppSubagentCallOnce` puts one of those steps in a second
-conversation's database beside a call alike in all but its response id.
+conversation's database beside a call alike in all but its response id,
+and checks that Sessions, its daily usage, `List` and `Get` hold the same
+tokens per conversation as `Calls`.
 `TestAntigravityAppTranscript` reads a conversation the app's 2.30 language
 server had with a read_file call (testdata/antigravity-2.30-tools) from
 stable, Insiders and a WSL distro's store; `TestAntigravityAppNoTranscript`.
@@ -1698,6 +2011,18 @@ writes rebuilt the whole ledger, and the app grew to 85 GB. Verification:
 `TestConcurrentCallsShareOneRead`, `TestAgentCallsReadsOneAgent`,
 `TestCodexModelEffort*` in `codex_effort_shared_test.go` (the codex-only
 answer equals the whole ledger's), and `sessions-overview-once.test.cjs`.
+
+The same holds for every long read the Usage page makes (`readOnce`):
+the sessions, their stats and the Overview's `/api/usage`. A Sessions
+first read under way is joined, not started again (`loadSessions`), so
+there is one watch of `/api/sessions/progress`. The page's open and the
+window's first refresh each began one, five long calls and two watches
+beside the page's others, and a browser sends six calls at a time to one
+address: the watch's next look could wait behind them (13.6 s in a
+sandbox), and its show stood on its last figures, as yyhhyyyyyy's on X
+did at "8 / 8 files, 99 %". A first read that failed is read
+again by the timer or the reload, which before read only a page already
+drawn. Verification: `sessions-first-read-once.test.cjs`.
 
 The calls a Sessions read rides along for an idle Claude Code session
 (not changed within the hour) it reads from the start go to a pack
@@ -2038,8 +2363,9 @@ the `x-claude-code-agent-id` and `x-claude-code-parent-agent-id` headers
 Claude Code sends for a subagent's requests (`subagentOf`, read in
 `appendUsage`); the main thread sends neither. A row read from the agent's own
 files gets `Subagent` from the file's name, `<session>/subagents/agent-<id>.jsonl`
-or `<session>/subagents/workflows/<run>/agent-<id>.jsonl`
-(`sessions.SubagentOf`), so no cache version changes, and `ParentAgent` from
+or `agent-<id>.jsonl` in any folder below it, as a workflow's
+`<session>/subagents/workflows/<run>/` (`sessions.SubagentOf`), so no cache
+version changes, and `ParentAgent` from
 the `parentAgentId` of the `agent-<id>.meta.json` beside it, which Claude Code
 writes for a subagent a subagent started (`sessions.SubagentParent`, through
 `ccMeta`: read once a file; a meta file not read is unknown and read again). A gateway row matched
@@ -2114,7 +2440,7 @@ a transcript, oldest first. Each has `id`, `title` (the task it was given),
 for the session) and `start`/`last`; its file is never sent.
 
 - Claude Code, Qoder and Qoder CN: each `subagents/agent-<id>.jsonl` (and
-  under `workflows/<run>/`), with `agentType`, `description` and
+  in any folder below it, as `workflows/<run>/`), with `agentType`, `description` and
   `parentAgentId` from the meta file beside it (`ccMeta`). With no meta file
   (Qoder), or one naming no `description`, the title is the file's first
   user line (`ccTask`, at most 16 lines read). The file is read for it only

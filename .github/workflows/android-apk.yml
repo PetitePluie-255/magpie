@@ -66,9 +66,15 @@ jobs:
         if: steps.plan.outputs.build == 'true'
         with:
           go-version-file: go.mod
-      - name: Build the release source with structured search citations
+      - name: Prepare the release source and search integration
         if: steps.plan.outputs.build == 'true'
-        run: python3 android/build_core.py --lock android/.local/core.json --output android/.local/core.json
+        run: python3 android/build_core.py --stage prepare --lock android/.local/core.json
+      - name: Test upstream search and response compatibility
+        if: steps.plan.outputs.build == 'true'
+        run: python3 android/build_core.py --stage test --lock android/.local/core.json
+      - name: Compile the patched Android core
+        if: steps.plan.outputs.build == 'true'
+        run: python3 android/build_core.py --stage build --lock android/.local/core.json --output android/.local/core.json
       - name: Restore the persistent APK signing key
         if: steps.plan.outputs.build == 'true'
         env:
