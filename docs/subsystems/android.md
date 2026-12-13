@@ -64,6 +64,11 @@ as the app UID; root is not needed for them. Android compatibility of plugins
 that require other commands or native addons remains a separate constraint.
 Missing packaged Bun fails service startup rather than falling back to an
 unexecutable cache download. CI downloads and verifies Bun before APK signing.
+The host does not force `MAGPIE_NO_ACCOUNTS`: that upstream switch blocks
+explicit plugin sign-ins as well as account discovery. The core owns the
+Subscription accounts setting in Privacy; an explicit saved opt-out remains
+effective across Android service restarts. Private HOME and Android's app
+sandbox still bound file access; enabling plugin sign-in does not grant root.
 The APK includes Bun's upstream license notice in `assets/bun-LICENSE.md`,
 copied from the matching `bun-v1.4.2` source tag.
 
@@ -75,6 +80,16 @@ again after app force-stop/relaunch. Both core and Bun remained `untrusted_app`
 processes with SELinux Enforcing. No provider sign-in or model call was tested.
 The network-free `test_bun.py` fixtures cover corrupt archive/executable rejection,
 preservation of the previous runtime, and extraction of only the named member.
+With that fixture installed on a rooted-adb emulator, run
+`python3 android/tests/plugin_login_device.py --serial emulator-5554 --package ai.magpie.android`.
+The test reads the local Web key without printing it, verifies the host has not
+forced account discovery off, and submits an empty API key to exercise the
+sign-in gate without saving an account or contacting a vendor. It checks both
+privacy choices before and after service restart and restores the original
+choice. On r29 it fails at the forced environment flag; with the login fix it
+reaches normal `enter the key` validation when enabled and retains the original
+subscription-disabled error when opted out. This does not verify OAuth callbacks
+or complete an actual account sign-in.
 
 ## Root-backed DSH Go configuration
 
