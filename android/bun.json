@@ -1,0 +1,7 @@
+{
+  "version": "1.4.2",
+  "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-aarch64-android.zip",
+  "archiveSha256": "a1c7e2983f1bb65146beb256a4d72449f23042412bc2cf278aa6397ba27e0274",
+  "member": "bun-linux-aarch64-android/bun",
+  "sha256": "f2970336bfccf36e4e8a408b25c627122f210e941672f184198c31f4dbd377a0"
+}

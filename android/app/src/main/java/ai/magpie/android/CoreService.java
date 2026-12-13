@@ -78,6 +78,10 @@ public final class CoreService extends Service {
             File cache = new File(getCacheDir(), "core");
             home.mkdirs(); config.mkdirs(); cache.mkdirs();
             String binary = new File(getApplicationInfo().nativeLibraryDir, "libmagpie.so").getPath();
+            File bun = new File(getApplicationInfo().nativeLibraryDir, "libbun.so");
+            if (!bun.isFile() || !bun.canExecute()) {
+                throw new IOException("APK 缺少可执行的 Bun 运行时，请重新安装完整 APK");
+            }
             AndroidDefaults.apply(new File(config, "magpie"));
             ProcessBuilder builder = new ProcessBuilder(binary, "web", "--addr", "127.0.0.1:3430", "--no-open");
             builder.directory(home).redirectErrorStream(true);
@@ -86,6 +90,7 @@ public final class CoreService extends Service {
             env.put("XDG_CONFIG_HOME", config.getPath());
             env.put("XDG_CACHE_HOME", cache.getPath());
             env.put("TMPDIR", getCacheDir().getPath());
+            env.put("MAGPIE_BUN", bun.getPath());
             env.put("MAGPIE_WEB_KEY", key(this));
             env.put("DO_NOT_TRACK", "1");
             env.put("MAGPIE_NO_ACCOUNTS", "1");

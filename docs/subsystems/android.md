@@ -44,6 +44,38 @@ A one-time private marker enables the page update pill previously forced off
 by old APKs; later user choices are preserved.
 On devices without DSH Go/root access, no cross-app configuration is written.
 
+## Bundled plugin runtime
+
+The APK packages the Android ARM64 Bun pinned in [bun.json](../../android/bun.json)
+as `lib/arm64-v8a/libbun.so`. [fetch_bun.py](../../android/fetch_bun.py) verifies
+the official release ZIP against Bun's published SHA-256 and verifies its one
+named executable against a separate pinned hash before atomic replacement.
+`build.py` verifies the executable again before packaging. Android's package
+installer extracts it into `nativeLibraryDir` (`extractNativeLibs=true`), where
+unprivileged app processes may execute it. Downloading a runtime into writable
+app cache instead fails under Android SELinux even with its executable bit set.
+
+`CoreService` requires that executable and sets the core's existing `MAGPIE_BUN`
+override. This covers both package installation and the plugin host; upstream
+runtime download/update is bypassed by that same override. Bun updates therefore
+ship with an APK, while plugin package installation and updates remain owned by
+the core. Old cached Bun files are unused, not migrated or deleted. Plugins run
+as the app UID; root is not needed for them. Android compatibility of plugins
+that require other commands or native addons remains a separate constraint.
+Missing packaged Bun fails service startup rather than falling back to an
+unexecutable cache download. CI downloads and verifies Bun before APK signing.
+The APK includes Bun's upstream license notice in `assets/bun-LICENSE.md`,
+copied from the matching `bun-v1.4.2` source tag.
+
+The emulator regression on Android 14 ARM64 compared r28's failed ElevenLabs
+installation (`permission denied`, SELinux `execute_no_trans`) with the same
+core plus bundled Bun. Installing `@magpie-community/opencode-elevenlabs-auth@0.1.2`
+returned HTTP 200, exposed its ElevenLabs provider, and loaded that provider
+again after app force-stop/relaunch. Both core and Bun remained `untrusted_app`
+processes with SELinux Enforcing. No provider sign-in or model call was tested.
+The network-free `test_bun.py` fixtures cover corrupt archive/executable rejection,
+preservation of the previous runtime, and extraction of only the named member.
+
 ## Root-backed DSH Go configuration
 
 For the explicitly queried package `io.github.ccch1mneyyy.dsh_app`, the bridge
