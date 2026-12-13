@@ -93,7 +93,6 @@ public final class CoreService extends Service {
             env.put("MAGPIE_BUN", bun.getPath());
             env.put("MAGPIE_WEB_KEY", key(this));
             env.put("DO_NOT_TRACK", "1");
-            env.put("MAGPIE_NO_ACCOUNTS", "1");
             env.put("NO_COLOR", "1");
             try {
                 getPackageManager().getApplicationInfo(DshGoBridge.PACKAGE, 0);
