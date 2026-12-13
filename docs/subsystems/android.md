@@ -79,9 +79,24 @@ It follows released versions, not upstream main merges. An upstream
 asset without a valid SHA-256 refuses a build. A failed read remains an error.
 
 The release source is checked out from `yetone/magpie` at the exact stable
-version tag. `build_core.py` applies the canonical patch and runs its gateway
-regressions before cross-compiling. A patch conflict or test failure stops
-publication. Future upstream fixes must be reviewed before retiring the patch.
+version tag. `build_core.py` applies the canonical overlay of helper/test files,
+then [patch_core.py](../../android/patch_core.py) integrates it at explicit Go
+declarations and decoder cases. Each integration anchor must occur once, and
+all anchors are checked before either existing Go file is written. Neighboring
+upstream statements, such as decoder item accounting, are preserved. This
+avoids binding the compatibility logic to surrounding lines that change as
+upstream evolves. The integration is formatted and its gateway regressions run
+before cross-compiling. Missing/ambiguous anchors, overlay conflicts or test
+failures stop publication. Future upstream fixes must be reviewed before
+retiring the compatibility layer.
+
+The workflow exposes preparation, regression testing and Android compilation
+as separate `--stage` steps sharing `.local/core-source`. The default local
+command still runs every stage in a temporary source directory. Compilation
+checks that HEAD matches the planned release tag and keeps the original
+official digest even when the build stage is retried. Python regression
+fixtures cover insertion around new upstream statements and failure without
+partial writes; gateway regressions include upstream response-item accounting.
 The patch preserves native `url_citation` URLs, titles and summaries that Ark
 places on message annotations when `action.sources` is absent. Whole-response
 normalization carries those sources before removing citations without OpenAI's
